@@ -1,5 +1,5 @@
 //! Global settings (`~/.config/code-sync/settings.toml`) and workspace file
-//! (`code-sync.json`): structs, lookup, precedence merge, atomic save.
+//! (`code-sync.toml`): structs, lookup, precedence merge, atomic save.
 //!
 //! Either file may be JSON or TOML; the extension decides and a file is
 //! written back in the format it was read from.
@@ -160,7 +160,7 @@ impl Opts {
     }
     pub fn builtin() -> Opts {
         Opts {
-            format: Some(Format::Json),
+            format: Some(Format::Toml),
             auth: Some(Auth::Https),
             structure: Some("{owner}/{repo}".into()),
             concurrency: Some(4),
@@ -172,7 +172,7 @@ impl Opts {
     }
     // Getters for a fully merged Opts (every field Some after `.over(&builtin())`).
     pub fn format(&self) -> Format {
-        self.format.unwrap_or(Format::Json)
+        self.format.unwrap_or(Format::Toml)
     }
     pub fn auth(&self) -> Auth {
         self.auth.unwrap_or_default()
@@ -364,9 +364,17 @@ impl Workspace {
         })
     }
     pub fn create(dir: &Path, format: Format) -> Workspace {
+        Self::create_at(&dir.join(format!("{WS_BASENAME}.{}", format.ext())), dir)
+    }
+    /// New workspace file at `file` whose repos live under `root` (absolute when not next to the file).
+    pub fn create_at(file: &Path, root: &Path) -> Workspace {
+        let mut data = WorkspaceFile::default();
+        if file.parent() != Some(root) {
+            data.root = root.to_string_lossy().to_string();
+        }
         Workspace {
-            file: dir.join(format!("{WS_BASENAME}.{}", format.ext())),
-            data: WorkspaceFile::default(),
+            file: file.to_path_buf(),
+            data,
         }
     }
     pub fn save(&self) -> Result<()> {
@@ -385,11 +393,11 @@ impl Workspace {
         self.root().join(&r.path)
     }
     pub fn format(&self) -> Format {
-        Format::from_path(&self.file).unwrap_or(Format::Json)
+        Format::from_path(&self.file).unwrap_or(Format::Toml)
     }
+    /// `code-sync.history.json` next to a local file, `<name>.history.json` for a global one.
     pub fn history_file(&self) -> PathBuf {
-        self.file
-            .with_file_name(format!("{WS_BASENAME}.history.json"))
+        self.file.with_extension("history.json")
     }
     /// Effective options: workspace over global over built-in.
     pub fn opts(&self, global: &Global) -> Opts {
@@ -497,6 +505,9 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("create {}", d.display()))?;
+    }
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
     std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
@@ -504,7 +515,7 @@ pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 }
 
 /// `<dir>/<base>.toml` or `.json`, preferring `prefer`; warns when both exist.
-fn pick_file(dir: &Path, base: &str, prefer: Format) -> Option<PathBuf> {
+pub fn pick_file(dir: &Path, base: &str, prefer: Format) -> Option<PathBuf> {
     let other = if prefer == Format::Json {
         Format::Toml
     } else {
@@ -560,16 +571,46 @@ pub fn save_global(g: &Global) -> Result<()> {
     save(&global_path(), g)
 }
 
-/// Walk up from `start` to the nearest `code-sync.json|toml`.
+/// Where `init` (without `--local`) keeps workspace files: `<global_dir>/workspaces/`.
+pub fn workspaces_dir() -> PathBuf {
+    global_dir().join("workspaces")
+}
+
+/// Walk up from `start` to the nearest `code-sync.toml|json`.
 pub fn find_workspace(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find_map(|d| pick_file(d, WS_BASENAME, Format::Json))
+        .find_map(|d| pick_file(d, WS_BASENAME, Format::Toml))
 }
 
 /// Marker file inside `dir`, if any.
 pub fn workspace_in(dir: &Path) -> Option<PathBuf> {
-    pick_file(dir, WS_BASENAME, Format::Json)
+    pick_file(dir, WS_BASENAME, Format::Toml)
+}
+
+/// A registry entry is a workspace file; a directory (older registries) means its marker file.
+pub fn registry_file(entry: &Path) -> Option<PathBuf> {
+    if entry.is_dir() {
+        workspace_in(entry)
+    } else {
+        Some(entry.to_path_buf())
+    }
+}
+
+/// Short name a registry entry answers to with `-w`: the file stem for a global
+/// workspace (`<name>.toml`), the folder name for a local `code-sync.toml` or a directory.
+pub fn registry_name(entry: &Path) -> String {
+    let stem = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let folder = if entry.is_dir() || stem == WS_BASENAME {
+        if entry.is_dir() {
+            entry.file_name()
+        } else {
+            entry.parent().and_then(|p| p.file_name())
+        }
+    } else {
+        None
+    };
+    folder.and_then(|f| f.to_str()).unwrap_or(stem).to_string()
 }
 
 /// Resolve the workspace file for a command.
@@ -587,7 +628,7 @@ pub fn resolve(
         let p = Path::new(n);
         if p.is_dir() {
             return workspace_in(p)
-                .ok_or_else(|| anyhow!("{}: no code-sync.json or code-sync.toml", n));
+                .ok_or_else(|| anyhow!("{}: no code-sync.toml or code-sync.json", n));
         }
         if p.is_file() {
             return Ok(p.to_path_buf());
@@ -595,10 +636,10 @@ pub fn resolve(
         let hits: Vec<&PathBuf> = global
             .workspaces
             .iter()
-            .filter(|w| w.file_name().and_then(|f| f.to_str()) == Some(n) || w.as_os_str() == n)
+            .filter(|w| registry_name(w) == n || w.as_os_str() == n)
             .collect();
         return match hits.len() {
-            1 => workspace_in(hits[0])
+            1 => registry_file(hits[0])
                 .ok_or_else(|| anyhow!("{}: registered but no marker file", hits[0].display())),
             0 => bail!("workspace {n:?} not registered; see `code-sync workspace list`"),
             _ => bail!("workspace name {n:?} is ambiguous; give the path"),
@@ -608,9 +649,10 @@ pub fn resolve(
         return Ok(f);
     }
     if let Some(d) = &global.default_workspace
-        && let Some(f) = workspace_in(d)
+        && let Some(f) = registry_file(d)
+        && f.is_file()
     {
         return Ok(f);
     }
-    bail!("no workspace here: run `code-sync init <url>` or `-w <workspace>`")
+    bail!("no workspace here: run `code-sync init` (or `init --local`), or give `-w <workspace>`")
 }

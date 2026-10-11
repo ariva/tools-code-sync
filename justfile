@@ -72,7 +72,7 @@ release-aarch64 *args:
 test-aarch64:
     cross test --target {{aarch64_target}}
 
-# end-to-end against a throwaway bare remote and an isolated HOME: init --dir, sync, dirty sync, status, history
+# end-to-end against a throwaway bare remote and an isolated HOME: init, add, sync, dirty sync, status, history
 smoke:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -87,11 +87,12 @@ smoke:
     git clone -q remote.git upstream 2>/dev/null
     (cd upstream && git checkout -q -b main && echo one > a.txt && git add . && git commit -qm one && git push -q -u origin main)
     mkdir ws && git clone -q remote.git ws/clone 2>/dev/null
-    "$bin" init --dir ws --root ws --global --default --yes </dev/null
+    "$bin" init --root ws
+    "$bin" add ws/clone --yes </dev/null
     (cd upstream && echo two > b.txt && git add . && git commit -qm two && git push -q)
-    (cd ws && "$bin" sync)
+    "$bin" sync
     echo dirty > ws/clone/a.txt
-    (cd ws && "$bin" sync </dev/null)
-    grep -q '"on_dirty": "fetch"' ws/code-sync.json
-    (cd ws && "$bin" sync -n --fetch-only && "$bin" status && "$bin" history)
+    "$bin" sync </dev/null
+    grep -q 'on_dirty = "fetch"' home/.config/code-sync/workspaces/ws.toml
+    "$bin" sync -n --fetch-only && "$bin" status && "$bin" history && "$bin" workspace list
     echo "smoke ok"

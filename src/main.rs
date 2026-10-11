@@ -39,46 +39,34 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Create a workspace from an owner URL, a repo URL, your own account, or a folder
+    /// Set up config: global settings plus a workspace for this folder (made the default)
     Init {
-        /// https://github.com/<owner> or https://github.com/<owner>/<repo>
-        url: Option<String>,
-        /// Your own repos and orgs (needs a token)
-        #[arg(long, conflicts_with_all = ["url", "dir"])]
-        mine: bool,
-        /// Import existing clones under this folder
-        #[arg(long, conflicts_with = "url", value_name = "FOLDER")]
-        dir: Option<PathBuf>,
-        /// Folder depth to scan with --dir
-        #[arg(long, default_value_t = 1)]
-        depth: usize,
-        /// Also register the workspace in the global settings
+        /// Keep the workspace file in this folder (code-sync.toml) instead of the global config dir
         #[arg(long)]
-        global: bool,
-        /// With --global: make it the default workspace
-        #[arg(long, requires = "global")]
-        default: bool,
+        local: bool,
+        /// Name of the global workspace file (default: folder name)
+        #[arg(long, conflicts_with = "local")]
+        name: Option<String>,
+        /// Do not make it the default workspace
+        #[arg(long, conflicts_with = "local")]
+        no_default: bool,
         /// Workspace root (default: cwd)
         #[arg(long)]
         root: Option<PathBuf>,
         #[arg(long, value_enum)]
         auth: Option<Auth>,
-        /// Format of the new workspace file
+        /// Format of the workspace file (default: toml)
         #[arg(long, value_enum)]
         format: Option<Format>,
-        #[arg(long)]
-        include_archived: bool,
-        #[arg(long)]
-        include_forks: bool,
-        /// No prompts: clone everything now
-        #[arg(short, long)]
-        yes: bool,
     },
-    /// Add repos to the workspace: repo URL, owner URL, or local path
+    /// Add repos to the workspace: repo URL, owner URL, local path, or --mine
     Add {
         /// https/git@/ssh URLs, or paths (one clone, or a folder of clones)
-        #[arg(required = true)]
+        #[arg(required_unless_present = "mine")]
         targets: Vec<String>,
+        /// Your own repos and orgs (needs a token)
+        #[arg(long, conflicts_with = "targets")]
+        mine: bool,
         /// Folder depth to scan for a path
         #[arg(long, default_value_t = 1)]
         depth: usize,
@@ -202,65 +190,89 @@ fn real_main() -> Result<std::process::ExitCode> {
             Ok(ok)
         }
         Some(Cmd::Init {
-            url,
-            mine,
-            dir,
-            depth,
-            global: reg,
-            default,
+            local,
+            name,
+            no_default,
             root,
             auth,
             format,
-            include_archived,
-            include_forks,
-            yes,
         }) => {
             let root = root.map(|r| cwd.join(r)).unwrap_or(cwd.clone());
-            let filters = config::Filters {
-                include_archived,
-                include_forks,
-            };
+            let root = root
+                .canonicalize()
+                .with_context(|| format!("{}: not a folder", root.display()))?;
             let mut global = global;
-            let mut ws = match config::workspace_in(&root) {
-                Some(f) => Workspace::load(&f)?,
-                None => {
-                    let fmt = format.or(global.defaults.format).unwrap_or(Format::Json);
-                    Workspace::create(&root, fmt)
+            let gp = config::global_path();
+            if !gp.is_file() {
+                config::save_global(&global)?;
+                if !cli.quiet {
+                    println!("created {}", gp.display());
                 }
+            }
+            let fmt = format.or(global.defaults.format).unwrap_or(Format::Toml);
+            let name = name.unwrap_or_else(|| {
+                root.file_name()
+                    .map(|f| f.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "root".into())
+            });
+            let existing = if local {
+                config::workspace_in(&root)
+            } else {
+                config::pick_file(&config::workspaces_dir(), &name, fmt)
+            };
+            let mut ws = match existing {
+                Some(f) => {
+                    let ws = Workspace::load(&f)?;
+                    let have = ws.root().canonicalize().unwrap_or(ws.root());
+                    if have != root {
+                        bail!(
+                            "{}: workspace {name:?} already covers {}; pick another --name",
+                            f.display(),
+                            have.display()
+                        );
+                    }
+                    ws
+                }
+                None if local => {
+                    Workspace::create_at(&root.join(format!("code-sync.{}", fmt.ext())), &root)
+                }
+                None => Workspace::create_at(
+                    &config::workspaces_dir().join(format!("{name}.{}", fmt.ext())),
+                    &root,
+                ),
             };
             if let Some(a) = auth {
                 ws.data.opts.auth = Some(a);
             }
-            let opts = ws.opts(&global);
-            let new: Vec<String> = if mine {
-                init_mine(&mut ws, &opts, filters, yes)?
-            } else if let Some(d) = dir {
-                init_dir(&mut ws, &cwd.join(d), depth)?
-            } else {
-                let url = url.context("give a URL, a path, --mine or --dir")?;
-                add_target(&mut ws, &url, &opts, filters, depth, &cwd)?
-            };
             ws.save()?;
-            if reg {
-                let r = ws.root().canonicalize()?;
-                if !global.workspaces.contains(&r) {
-                    global.workspaces.push(r.clone());
-                }
-                if default {
-                    global.default_workspace = Some(r);
-                }
-                config::save_global(&global)?;
+            let file = ws.file.canonicalize()?;
+            if !global.workspaces.contains(&file) {
+                global.workspaces.push(file.clone());
             }
+            if !local && !no_default {
+                global.default_workspace = Some(file.clone());
+            }
+            config::save_global(&global)?;
             if !cli.quiet {
-                report_count(&ws, new.len());
-                println!(
-                    "tip: add code-sync.history.json to .gitignore (sync run log, rewritten every run)"
-                );
+                let mark = if global.default_workspace.as_ref() == Some(&file) {
+                    " (default)"
+                } else {
+                    ""
+                };
+                println!("workspace {}{mark}", file.display());
+                println!("root      {}", root.display());
+                println!("next: code-sync add <url|path>...   then: code-sync sync");
+                if local {
+                    println!(
+                        "tip: add code-sync.history.json to .gitignore (sync run log, rewritten every run)"
+                    );
+                }
             }
-            offer_clone(ws, &global, yes, cli.quiet, cli.json)
+            Ok(ok)
         }
         Some(Cmd::Add {
             targets,
+            mine,
             depth,
             include_archived,
             include_forks,
@@ -273,6 +285,9 @@ fn real_main() -> Result<std::process::ExitCode> {
                 include_forks,
             };
             let mut new = vec![];
+            if mine {
+                new = init_mine(&mut ws, &opts, filters, yes)?;
+            }
             for t in &targets {
                 new.extend(add_target(&mut ws, t, &opts, filters, depth, &cwd)?);
             }
@@ -371,7 +386,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                 global.default_workspace = None;
             } else if let Some(t) = target {
                 let f = config::resolve(&global, None, Some(&t), &cwd)?;
-                global.default_workspace = Some(f.parent().unwrap().canonicalize()?);
+                global.default_workspace = Some(f.canonicalize()?);
             }
             config::save_global(&global)?;
             match &global.default_workspace {
@@ -877,20 +892,20 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
         .map(|w| {
             (
                 w.clone(),
-                config::workspace_in(w).and_then(|f| Workspace::load(&f).ok()),
+                config::registry_file(w).and_then(|f| Workspace::load(&f).ok()),
             )
         })
         .collect();
     if json {
         let v: Vec<serde_json::Value> = rows
             .iter()
-            .map(|(p, ws)| serde_json::json!({"root": p, "default": global.default_workspace.as_ref() == Some(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
+            .map(|(p, ws)| serde_json::json!({"name": config::registry_name(p), "file": p, "root": ws.as_ref().map(|w| w.root()), "default": global.default_workspace.as_ref() == Some(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
             .collect();
         println!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(());
     }
     if rows.is_empty() {
-        println!("no registered workspaces (use `code-sync init --global`)");
+        println!("no registered workspaces (run `code-sync init` in a folder)");
     }
     for (p, ws) in rows {
         let mark = if global.default_workspace.as_ref() == Some(&p) {
@@ -898,14 +913,15 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
         } else {
             " "
         };
+        let name = config::registry_name(&p);
         match ws {
             Some(w) => println!(
-                "{mark} {:<50} {:>4} repos  last sync {}",
-                p.display(),
+                "{mark} {name:<20} {:<40} {:>4} repos  last sync {}",
+                w.root().display(),
                 w.repo_count(),
                 w.data.last_synced.as_deref().unwrap_or("never")
             ),
-            None => println!("{mark} {:<50} (marker file missing)", p.display()),
+            None => println!("{mark} {name:<20} {:<40} (file missing)", p.display()),
         }
     }
     Ok(())

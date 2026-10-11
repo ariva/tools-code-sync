@@ -14,7 +14,7 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone), `repo_path()` from `structure` |
 | `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run` |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
-| `src/main.rs` | clap commands; `init` variants (url or path / `--mine` / `--dir`), `add` (same url-or-path targets into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
@@ -36,7 +36,7 @@ dashboard). No test touches the network.
 ```
 main / tui ──► config::resolve ──► Workspace
                  │
- init/refresh ──► github::list_* ──► merge_listing ──► Workspace.save
+ add/refresh ──► github::list_* ──► merge_listing ──► Workspace.save
                  │
  sync ──► sync::select ──► sync::plan (git status per repo) ──► sync::run
                                                                │ workers (thread::scope)
@@ -64,11 +64,17 @@ others continue.
 - **Repo key is `path`**, not `name`: two owners can share a repo name.
 - **Formats by extension**: one struct, `serde_json` or `toml` chosen by the
   file name, written back the same way. TOML has no `null`, so optional
-  fields are omitted in both formats. Defaults: global `settings.toml`
-  (human-written, rarely rewritten), workspace `code-sync.json`
-  (tool-written). The `toml` crate drops comments on save; `toml_edit` was
-  not added because the global file is rewritten only by `init --global` and
-  `workspace default`.
+  fields are omitted in both formats. TOML everywhere by default (decision 8;
+  JSON via `--format json` / `defaults.format`). The `toml` crate drops
+  comments on save; `toml_edit` was not added because the global file is
+  rewritten only by `init`, `workspace default` and the TUI format switch.
+- **Workspace files live in the global dir** (`~/.config/code-sync/workspaces/<folder>.toml`,
+  `root` absolute) unless `init --local` puts `code-sync.toml` in the folder
+  (`root = "."`). The registry (`workspaces`, `default_workspace`) holds file
+  paths; a directory entry (older registries) still resolves via its marker
+  file (`registry_file`). `-w NAME` matches the file stem, or the folder name
+  for a local file (`registry_name`). History sits next to the workspace file
+  as `<stem>.history.json`.
 - **Duplicates fold into the owner group**: a `single` repo later covered by
   its owner's listing keeps its sync flag, hash and `on_dirty` but moves
   under the owner (`absorb_duplicates`).
@@ -79,7 +85,7 @@ others continue.
   crossterm keys to `Key` and draws. Tests feed `Msg`/`Key` and read state,
   or render into `TestBackend`. `ponytail: one match over Key per screen in
   app.rs; split per screen past ~400 lines.`
-- **The inquire picker stayed** for CLI prompts (`refresh`, `init --mine`,
+- **The inquire picker stayed** for CLI prompts (`refresh`, `add --mine`,
   the dirty question); `select` opens the dashboard.
 - **Not built** (from git-same, deliberately): discovery cache with TTL,
   setup wizard, macOS app, Finder badges, launchd monitor, `reset`, provider

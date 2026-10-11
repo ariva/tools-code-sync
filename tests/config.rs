@@ -73,7 +73,7 @@ fn precedence_flags_workspace_global_builtin() {
 }
 
 #[test]
-fn walk_up_and_prefer_json() {
+fn walk_up_and_prefer_toml() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir_all(root.join("a/b/c")).unwrap();
@@ -92,8 +92,8 @@ fn walk_up_and_prefer_json() {
     std::fs::write(root.join("a/code-sync.toml"), "version = 1\n").unwrap();
     assert_eq!(
         find_workspace(&root.join("a")).unwrap(),
-        root.join("a/code-sync.json"),
-        "json wins when both"
+        root.join("a/code-sync.toml"),
+        "toml wins when both"
     );
 }
 
@@ -107,9 +107,10 @@ fn resolve_order() {
         std::fs::create_dir_all(d).unwrap();
         std::fs::write(d.join("code-sync.json"), "{}").unwrap();
     }
+    // `reg` registered the old way (a directory), `def` as a file path
     let global = Global {
         workspaces: vec![reg.clone()],
-        default_workspace: Some(def.clone()),
+        default_workspace: Some(def.join("code-sync.json")),
         ..Global::default()
     };
     let elsewhere = root.join("elsewhere");

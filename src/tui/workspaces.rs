@@ -12,18 +12,18 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let inner = clear_block(f, area, "workspaces");
     if app.global.workspaces.is_empty() {
         f.render_widget(
-            Paragraph::new("no registered workspaces: run `code-sync init --global` in one"),
+            Paragraph::new("no registered workspaces: run `code-sync init` in a folder"),
             inner,
         );
         return;
     }
-    let current = app.ws.lock().unwrap().root().canonicalize().ok();
+    let current = app.ws.lock().unwrap().file.canonicalize().ok();
     let items: Vec<ListItem> = app
         .global
         .workspaces
         .iter()
         .map(|p| {
-            let ws = config::workspace_in(p).and_then(|f| Workspace::load(&f).ok());
+            let ws = config::registry_file(p).and_then(|f| Workspace::load(&f).ok());
             let mark = format!(
                 "{}{}",
                 if app.global.default_workspace.as_ref() == Some(p) {

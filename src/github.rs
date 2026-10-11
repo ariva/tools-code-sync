@@ -7,7 +7,7 @@ use crate::config::Filters;
 
 pub const API: &str = "https://api.github.com";
 
-/// What a user typed to `init <url>`.
+/// What a user typed to `add <url>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub host: String,

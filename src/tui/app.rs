@@ -584,7 +584,7 @@ impl App {
         let Some(dir) = self.global.workspaces.get(self.ws_cursor).cloned() else {
             return;
         };
-        match config::workspace_in(&dir).map(|f| Workspace::load(&f)) {
+        match config::registry_file(&dir).map(|f| Workspace::load(&f)) {
             Some(Ok(ws)) => {
                 *self.ws.lock().unwrap() = ws;
                 self.git.clear();
@@ -594,7 +594,7 @@ impl App {
                 self.screens = vec![Screen::Dashboard];
             }
             Some(Err(e)) => self.status_msg = format!("{e}"),
-            None => self.status_msg = format!("{}: no code-sync.json or .toml", dir.display()),
+            None => self.status_msg = format!("{}: no code-sync.toml or .json", dir.display()),
         }
     }
 
@@ -662,6 +662,24 @@ impl App {
                 match ws.save() {
                     Ok(()) => {
                         let _ = std::fs::remove_file(&old);
+                        // keep the registry pointing at the renamed file
+                        let (o, n) = (
+                            old.canonicalize().unwrap_or(old.clone()),
+                            ws.file.canonicalize().unwrap_or(ws.file.clone()),
+                        );
+                        for w in self
+                            .global
+                            .workspaces
+                            .iter_mut()
+                            .chain(self.global.default_workspace.iter_mut())
+                        {
+                            if *w == o {
+                                *w = n.clone();
+                            }
+                        }
+                        if self.global.workspaces.contains(&n) {
+                            let _ = config::save_global(&self.global);
+                        }
                     }
                     Err(e) => {
                         ws.file = old;

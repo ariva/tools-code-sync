@@ -26,34 +26,30 @@ Needs `git` on PATH. `gh` is optional (see Tokens).
 ## Quick start
 
 ```bash
-mkdir ~/src/ariva && cd ~/src/ariva
-code-sync init https://github.com/ariva --global --default   # list, write code-sync.json, offer to clone
-code-sync                                                    # dashboard
-code-sync sync                                               # later: get the latest code
-code-sync status                                             # no network: branch, ahead/behind, changes
+cd ~/src
+code-sync init                                   # global settings + a workspace for ~/src, made the default
+code-sync add https://github.com/ariva           # every repo of an owner (offers to clone)
+code-sync add git@github.com:ariva/tools-psm.git # one repo, over ssh
+code-sync add ../old-clone                       # an existing clone (or a folder of clones, --depth N)
+code-sync                                        # dashboard
+code-sync sync                                   # later: get the latest code
+code-sync status                                 # no network: branch, ahead/behind, changes
 ```
 
-Other entry points:
-
-```bash
-code-sync init https://github.com/octocat/Hello-World   # one repo
-code-sync init --mine                                   # your repos and orgs (token needed, picker for orgs)
-code-sync init --dir ~/old-clones --depth 2             # import existing clones (origin remote required)
-code-sync init ../tools-foo                             # import one existing clone (--dir works too)
-code-sync add git@github.com:ariva/tools-psm.git        # later: add a repo, an owner, or a local path
-code-sync add ../tools-bar ~/old-clones --depth 2       # to the workspace found from cwd (-w / -C to pick one)
-```
+`init` writes `~/.config/code-sync/settings.toml` (once) and
+`~/.config/code-sync/workspaces/<folder>.toml` (the repo list and sync state,
+`root` = the folder). Every later command finds it as the default workspace
+from anywhere. Prefer the file next to the code? `code-sync init --local`
+puts `code-sync.toml` in the folder instead; commands run inside that tree
+find it by walking up.
 
 ## Commands
 
 ```
 code-sync                                     dashboard (TUI) in the current workspace
-code-sync init <url> [--global [--default]] [--root DIR] [--auth https|ssh]
-                     [--format json|toml] [--include-archived] [--include-forks] [-y]
-code-sync init --mine [...]                   own repos + orgs via token
-code-sync init --dir <folder> [--depth N]     import existing clones (folder of clones, or one clone)
+code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [-y]
-                                              add to the current workspace; same targets as init
+code-sync add --mine [...]                    own repos + orgs via token
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-n] [-c N] [--refresh] [-y]
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [-y]                        re-list GitHub groups: new repos, gone repos
@@ -66,17 +62,20 @@ Global flags on every command: `-C/--config FILE` (use this workspace file),
 `-w/--workspace PATH|NAME` (a registered workspace), `-v` (echo git
 commands), `-q`, `--json`.
 
-- `init <url>`: one path segment is an owner (org tried first, then user);
-  two segments or `git@host:o/r.git` is a single repo. Known repos keep their
-  fields; a single repo later covered by its owner's listing is folded into
-  that group. Archived repos and forks are listed only with the flags.
-  Without `-y` on a terminal it asks before cloning; non-interactive runs
-  clone. `git@` / `ssh://` URLs set `auth: ssh` for that repo. A local path
-  is imported like `--dir`.
-- `add <url|path>...`: the same targets, into an existing workspace (found
-  via `-C`, `-w`, walking up from cwd, or the default workspace). It writes
-  nothing else; no workspace found is an error. A clone outside the
-  workspace root is stored with an absolute path.
+- `init`: creates the global settings file if missing, then a workspace for
+  the current folder (`--root DIR` for another) and makes it the default.
+  Rerunning is a no-op. Two folders with the same name need `--name`.
+  `--local` keeps the workspace file in the folder and leaves the default
+  alone. Both kinds are listed by `workspace list` and usable with `-w NAME`.
+- `add`: one path segment is an owner (org tried first, then user); two
+  segments or `git@host:o/r.git` is a single repo (`git@` / `ssh://` set
+  `auth: ssh` for that repo). A local path is one clone or a folder of clones
+  (`--depth`); a clone outside the workspace root is stored with an absolute
+  path. `--mine` adds your own repos and orgs (token needed, picker for orgs).
+  Known repos keep their fields; a single repo later covered by its owner's
+  listing is folded into that group. Archived repos and forks are listed only
+  with the flags. Without `-y` on a terminal it asks before cloning;
+  non-interactive runs clone.
 - `sync`: default covers repos with `sync: true`; names or paths select
   explicitly; `--all` includes switched-off repos. `-n` prints the plan
   (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason). The
@@ -114,11 +113,12 @@ prompt: `f` fetch only, `s` stash/pull/pop, `k` skip.
 
 ## Configuration
 
-Two files. Both may be JSON or TOML; the extension decides and a file is
-written back in the format it was read from. Rule of thumb: the global file
-is yours (TOML by default, comments survive because the tool rewrites it only
-on `init --global` and `workspace default`); the workspace file is the tool's
-(JSON by default, rewritten after every synced repo, `jq`-friendly).
+Two kinds of file, TOML by default. JSON works too (`init --format json`,
+or `defaults.format` in the global file); the extension decides and a file
+is written back in the format it was read from. The global file is yours
+(comments survive because the tool rewrites it only on `init`, `workspace
+default` and the dashboard's format switch); workspace files are the tool's
+(rewritten after every synced repo).
 
 Precedence, highest first: command-line flags, workspace file, global
 defaults, built-in defaults.
@@ -129,11 +129,11 @@ defaults, built-in defaults.
 
 ```toml
 version = 1
-workspaces = ["/home/me/src/ariva", "/home/me/src/oss"]
-default_workspace = "/home/me/src/ariva"      # used when cwd is outside every workspace
+workspaces = ["/home/me/.config/code-sync/workspaces/src.toml", "/home/me/oss/code-sync.toml"]
+default_workspace = "/home/me/.config/code-sync/workspaces/src.toml"   # when cwd is outside every --local tree
 
 [defaults]
-format = "json"               # format of new workspace files
+format = "toml"               # format of new workspace files
 auth = "https"                # or "ssh"
 structure = "{owner}/{repo}"  # clone path; placeholders {host} {owner} {repo}
 concurrency = 4               # 1..32
@@ -149,17 +149,19 @@ include_archived = false
 include_forks = false
 ```
 
-### Workspace: `code-sync.json`
+### Workspace: `~/.config/code-sync/workspaces/<name>.toml` or `./code-sync.toml`
 
-The marker file. Every command without `-C`/`-w` walks up from the current
-directory to the nearest `code-sync.json` or `code-sync.toml`. Top-level
-`auth`, `structure`, `concurrency`, `sync_mode`, `on_dirty`, `clone`,
-`filters` override the global defaults for this workspace.
+Every command without `-C`/`-w` walks up from the current directory to the
+nearest `code-sync.toml` / `code-sync.json` (`init --local`), else uses the
+default workspace. `root` is where the repo paths start: `"."` for a local
+file, the folder's absolute path for a global one. Top-level `auth`,
+`structure`, `concurrency`, `sync_mode`, `on_dirty`, `clone`, `filters`
+override the global defaults for this workspace. Same keys in JSON:
 
 ```json
 {
   "version": 1,
-  "root": ".",
+  "root": "/home/me/src",
   "sync_mode": "pull",
   "last_synced": "2026-10-10T14:05:12Z",
   "groups": [
@@ -227,12 +229,12 @@ Nothing ever resets, cleans or force-pulls.
 
 Looked up, never stored: `$GITHUB_TOKEN`, then `$GH_TOKEN`, then `gh auth
 token` when `gh` is installed. Without a token public owners still work (60
-requests/hour); `init --mine` refuses and prints this order.
+requests/hour); `add --mine` refuses and prints this order.
 
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (19 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (22 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just snapshot   # prints the dashboard, settings and detail popups as text
 just --list     # build, release, install, release-static (musl), release-aarch64 (cross)
