@@ -228,3 +228,8 @@ pub fn log_range(dir: &Path, old: &str, new: &str) -> Vec<String> {
 pub fn is_repo(dir: &Path) -> bool {
     dir.join(".git").exists()
 }
+
+/// Plain `git push` of the current branch to its upstream: never `--force`, never tags.
+pub fn push(dir: &Path) -> Result<()> {
+    must(Some(dir), &["push", "--quiet"]).map(drop)
+}

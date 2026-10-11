@@ -11,7 +11,9 @@ time and commit, and lets you turn repos on and off.
 
 Local changes are never overwritten. The first time a dirty repo is met you
 are asked how to handle it (fetch only, stash/pull/pop, or skip); the answer
-is stored for that repo. The default is fetch only.
+is stored for that repo. The default is fetch only. Committed work goes the
+other way with `code-sync push`: a plain push for every repo that is ahead of
+its upstream.
 
 `csync` is the same program under a shorter name.
 
@@ -51,6 +53,7 @@ code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ss
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-n] [-c N] [--refresh] [-y]
+code-sync push [NAME...] [--all] [-n] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [-y]                        re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
@@ -81,6 +84,12 @@ commands), `-q`, `--json`.
   (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason). The
   workspace file is saved after every repo, so Ctrl-C keeps progress. Exit
   code 1 when any repo errored.
+- `push`: the only command that writes to a remote. Fetches first (skip
+  with `--no-fetch`), then plain `git push` for every selected repo whose
+  branch is ahead of its upstream and not behind it. Skipped with a reason:
+  not cloned, no upstream, behind (sync first), nothing to push. Never
+  `--force`, no tags, uncommitted changes stay where they are. `-n` lists the
+  plan; asks before pushing unless `-y`. Exit code 1 when a push failed.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
@@ -101,6 +110,7 @@ sync flag, name, state, branch, ahead/behind, local changes
 | `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `o` open folder |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
+| `P` | push selected repos that are ahead of upstream (same rules as `push`) |
 | `t` | re-list GitHub groups (new repos appear unchecked) |
 | `p` | progress popup: `a` all, `u` updated, `x` failed, `k` skipped, `c` changelog of new commits |
 | `h` | history of runs |
@@ -234,7 +244,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (22 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (23 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just snapshot   # prints the dashboard, settings and detail popups as text
 just --list     # build, release, install, release-static (musl), release-aarch64 (cross)

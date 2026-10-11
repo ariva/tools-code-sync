@@ -323,6 +323,63 @@ impl App {
         });
     }
 
+    /// Push selected repos that are ahead of upstream (`P`); plain push, never force.
+    pub fn start_push(&mut self) {
+        if self.progress.running {
+            self.status_msg = "a sync is already running".into();
+            return;
+        }
+        let ws = self.ws.lock().unwrap();
+        let selected: Vec<Repo> = sync::select(&ws, &[], false).into_iter().cloned().collect();
+        let snapshot = ws.clone();
+        drop(ws);
+        if selected.is_empty() {
+            self.status_msg = "nothing selected: toggle repos with space".into();
+            return;
+        }
+        self.progress = Progress {
+            running: true,
+            total: selected.len(),
+            ..Progress::default()
+        };
+        self.push(Screen::Progress);
+        let tx = self.tx.clone();
+        let dry = self.dry_run;
+        std::thread::spawn(move || {
+            let refs: Vec<&Repo> = selected.iter().collect();
+            let plan = sync::push_plan(&snapshot, &refs, true);
+            if dry {
+                for p in &plan {
+                    let _ = tx.send(Msg::Sync(SyncEvent::Done {
+                        name: p.name.clone(),
+                        state: State::New,
+                        old_hash: None,
+                        hash: None,
+                        msg: match &p.skip {
+                            Some(why) => format!("dry run: skip ({why})"),
+                            None => format!("dry run: push +{}", p.ahead),
+                        },
+                    }));
+                }
+                let _ = tx.send(Msg::Sync(SyncEvent::Finished(Run {
+                    total: plan.len(),
+                    ..Run::default()
+                })));
+                return;
+            }
+            let (stx, srx) = mpsc::channel();
+            let fwd = tx.clone();
+            let forwarder = std::thread::spawn(move || {
+                for ev in srx {
+                    let _ = fwd.send(Msg::Sync(ev));
+                }
+            });
+            sync::push(&snapshot, &plan, &stx);
+            drop(stx);
+            let _ = forwarder.join();
+        });
+    }
+
     /// Re-list every GitHub group on a background thread (`t`).
     pub fn start_listing(&mut self) {
         if self.listing {
@@ -528,6 +585,7 @@ impl App {
             Key::Char('s') => self.start_sync(false, None),
             Key::Char('S') => self.start_sync(true, None),
             Key::Char('f') => self.start_sync(false, Some(SyncMode::Fetch)),
+            Key::Char('P') => self.start_push(),
             Key::Char('t') => self.start_listing(),
             Key::Char('p') => {
                 if !self.progress.lines.is_empty() || self.progress.running {
@@ -720,7 +778,7 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  t relist  p progress  h history  w workspaces  e settings  q quit"
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  e settings  q quit"
             }
             Screen::Detail => "d on_dirty  u auth  o open folder  esc back",
             Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",

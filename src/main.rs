@@ -104,6 +104,23 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Push committed changes: repos ahead of their upstream (plain push, never force)
+    Push {
+        /// Repo names (default: every repo with sync=true)
+        names: Vec<String>,
+        /// Include repos with sync=false
+        #[arg(long)]
+        all: bool,
+        /// Print what would be pushed and exit
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Trust the local ahead/behind counts (no git fetch first)
+        #[arg(long)]
+        no_fetch: bool,
+        /// No confirmation
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Show every repo: branch, ahead/behind, local changes, last sync
     Status {
         names: Vec<String>,
@@ -335,6 +352,59 @@ fn real_main() -> Result<std::process::ExitCode> {
                 cli.quiet,
                 cli.json,
             )
+        }
+        Some(Cmd::Push {
+            names,
+            all,
+            dry_run,
+            no_fetch,
+            yes,
+        }) => {
+            let ws = open(&global)?;
+            let selected = sync::select(&ws, &names, all);
+            for n in &names {
+                if !selected.iter().any(|r| &r.name == n || &r.path == n) {
+                    bail!("unknown repo {n:?}");
+                }
+            }
+            let plan = sync::push_plan(&ws, &selected, !no_fetch);
+            let todo: Vec<sync::PushPlanned> =
+                plan.iter().filter(|p| p.skip.is_none()).cloned().collect();
+            if dry_run {
+                for p in &plan {
+                    match &p.skip {
+                        Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
+                        None => println!("{:<6} {:<40} +{}", "push", p.name, p.ahead),
+                    }
+                }
+                return Ok(ok);
+            }
+            if todo.is_empty() {
+                if !cli.quiet {
+                    println!("nothing to push");
+                }
+                return Ok(ok);
+            }
+            let commits: u32 = todo.iter().map(|p| p.ahead).sum();
+            if !yes
+                && !confirm(
+                    &format!("Push {} repos ({commits} commits)?", todo.len()),
+                    true,
+                )
+            {
+                return Ok(ok);
+            }
+            let (tx, rx) = mpsc::channel();
+            let (quiet, json) = (cli.quiet, cli.json);
+            let printer = std::thread::spawn(move || print_events(rx, quiet, json));
+            sync::push(&ws, &todo, &tx);
+            drop(tx);
+            let failed = printer.join().unwrap_or(0);
+            Ok(if failed > 0 {
+                std::process::ExitCode::from(1)
+            } else {
+                ok
+            })
         }
         Some(Cmd::Status {
             names,
@@ -737,6 +807,48 @@ fn do_refresh(ws: &mut Workspace, opts: &config::Opts, yes: bool) -> Result<Vec<
     Ok(new)
 }
 
+/// Print `SyncEvent`s one line per repo; returns the number of failed repos.
+fn print_events(rx: mpsc::Receiver<sync::SyncEvent>, quiet: bool, json: bool) -> usize {
+    let mut failed = 0;
+    for ev in rx {
+        match ev {
+            sync::SyncEvent::Done {
+                name,
+                state,
+                hash,
+                msg,
+                ..
+            } => {
+                if state == State::Error {
+                    failed += 1;
+                }
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg})
+                    );
+                } else if !quiet || state == State::Error {
+                    println!(
+                        "{:<40} {:<12} {:<8} {}",
+                        name,
+                        state.name(),
+                        hash.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("-"),
+                        msg
+                    );
+                }
+            }
+            sync::SyncEvent::Finished(r) if !quiet && !json => {
+                println!(
+                    "{} repos: {} updated, {} cloned, {} skipped, {} failed, {} ms",
+                    r.total, r.updated, r.cloned, r.skipped, r.failed, r.duration_ms
+                );
+            }
+            _ => {}
+        }
+    }
+    failed
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_sync(
     ws: Workspace,
@@ -771,46 +883,7 @@ fn run_sync(
     let (tx, rx) = mpsc::channel();
     let ws = Mutex::new(ws);
     let ask: &(dyn Fn(&str) -> OnDirty + Sync) = if yes { &|_| OnDirty::Fetch } else { &ask_dirty };
-    let printer = std::thread::spawn(move || {
-        let mut failed = 0;
-        for ev in rx {
-            match ev {
-                sync::SyncEvent::Done {
-                    name,
-                    state,
-                    hash,
-                    msg,
-                    ..
-                } => {
-                    if state == State::Error {
-                        failed += 1;
-                    }
-                    if json {
-                        println!(
-                            "{}",
-                            serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg})
-                        );
-                    } else if !quiet || state == State::Error {
-                        println!(
-                            "{:<40} {:<12} {:<8} {}",
-                            name,
-                            state.name(),
-                            hash.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("-"),
-                            msg
-                        );
-                    }
-                }
-                sync::SyncEvent::Finished(r) if !quiet && !json => {
-                    println!(
-                        "{} repos: {} updated, {} cloned, {} skipped, {} failed, {} ms",
-                        r.total, r.updated, r.cloned, r.skipped, r.failed, r.duration_ms
-                    );
-                }
-                _ => {}
-            }
-        }
-        failed
-    });
+    let printer = std::thread::spawn(move || print_events(rx, quiet, json));
     sync::run(&ws, plan, &ro, &tx, ask)?;
     drop(tx);
     let failed = printer.join().unwrap_or(0);

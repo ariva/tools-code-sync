@@ -160,3 +160,42 @@ fn clone_failure_is_error_state_not_abort() {
     assert!(repo(&ws).error.is_some());
     assert_eq!(run.failed, 1);
 }
+
+#[test]
+fn push_only_repos_ahead_and_not_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, up) = remote(tmp.path());
+    let root = tmp.path().join("ws");
+    let ws = ws_with(&root, &bare);
+    let (ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    let dir = ws.repo_dir(repo(&ws));
+
+    let sel = select(&ws, &[], false);
+    let p = push_plan(&ws, &sel, true);
+    assert_eq!(p[0].skip.as_deref(), Some("nothing to push"));
+
+    let local = commit(&dir, "mine.txt", "local work");
+    let p = push_plan(&ws, &sel, true);
+    assert_eq!((p[0].ahead, p[0].skip.as_deref()), (1, None));
+    let (tx, rx) = mpsc::channel();
+    let r = push(&ws, &p, &tx);
+    drop(tx);
+    assert_eq!((r.updated, r.failed, r.skipped), (1, 0, 0));
+    assert_eq!(git(&bare, &["rev-parse", "HEAD"]), local);
+    assert!(
+        rx.iter()
+            .any(|e| matches!(e, SyncEvent::Done { msg, .. } if msg == "pushed 1 commits"))
+    );
+
+    // upstream moved on: behind -> skipped, nothing pushed
+    git(&up, &["pull", "-q", "--ff-only"]);
+    let newer = commit(&up, "theirs.txt", "x");
+    git(&up, &["push", "-q"]);
+    commit(&dir, "mine2.txt", "more");
+    let p = push_plan(&ws, &sel, true);
+    assert_eq!(p[0].skip.as_deref(), Some("behind by 1: sync first"));
+    let (tx, _rx) = mpsc::channel();
+    let r = push(&ws, &p, &tx);
+    assert_eq!((r.updated, r.skipped), (0, 1));
+    assert_eq!(git(&bare, &["rev-parse", "HEAD"]), newer);
+}

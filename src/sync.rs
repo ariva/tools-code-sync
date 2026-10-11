@@ -364,3 +364,93 @@ pub fn run(
     let _ = tx.send(SyncEvent::Finished(run.clone()));
     Ok(run)
 }
+
+/// One repo in a push plan; `skip` says why it is left alone.
+#[derive(Debug, Clone)]
+pub struct PushPlanned {
+    pub name: String,
+    pub path: String,
+    pub ahead: u32,
+    pub skip: Option<String>,
+}
+
+/// Which repos have commits to push. Only committed work on a branch that is
+/// ahead of (and not behind) its upstream qualifies; the working tree is not looked at.
+pub fn push_plan(ws: &Workspace, repos: &[&Repo], fetch: bool) -> Vec<PushPlanned> {
+    repos
+        .iter()
+        .map(|r| {
+            let dir = ws.repo_dir(r);
+            let mut p = PushPlanned {
+                name: r.name.clone(),
+                path: r.path.clone(),
+                ahead: 0,
+                skip: None,
+            };
+            if !git::is_repo(&dir) {
+                p.skip = Some("not cloned".into());
+                return p;
+            }
+            if fetch {
+                let _ = git::fetch(&dir);
+            }
+            match git::status(&dir) {
+                Err(e) => p.skip = Some(format!("{e:#}")),
+                Ok(s) if s.upstream.is_none() => p.skip = Some("no upstream".into()),
+                Ok(s) if s.behind > 0 => {
+                    p.skip = Some(format!("behind by {}: sync first", s.behind))
+                }
+                Ok(s) if s.ahead == 0 => p.skip = Some("nothing to push".into()),
+                Ok(s) => p.ahead = s.ahead,
+            }
+            p
+        })
+        .collect()
+}
+
+/// Run a push plan: plain `git push` per repo, reported as `SyncEvent`s
+/// (`updated` = pushed). The workspace file is not touched.
+pub fn push(ws: &Workspace, plan: &[PushPlanned], tx: &Sender<SyncEvent>) -> Run {
+    // ponytail: sequential; reuse the worker pool in `run` if pushing many repos feels slow
+    let started = Instant::now();
+    let mut run = Run {
+        started_at: crate::now(),
+        total: plan.len(),
+        ..Run::default()
+    };
+    for p in plan {
+        let _ = tx.send(SyncEvent::Started(p.name.clone()));
+        let repo = ws.repos().find(|r| r.path == p.path);
+        let cur = repo.map(|r| r.state).unwrap_or_default();
+        let (state, msg) = match (&p.skip, repo) {
+            (Some(why), _) => {
+                run.skipped += 1;
+                (cur, format!("skipped: {why}"))
+            }
+            (None, None) => {
+                run.skipped += 1;
+                (cur, "skipped: unknown repo".into())
+            }
+            (None, Some(r)) => match git::push(&ws.repo_dir(r)) {
+                Ok(()) => {
+                    run.updated += 1;
+                    (cur, format!("pushed {} commits", p.ahead))
+                }
+                Err(e) => {
+                    run.failed += 1;
+                    (State::Error, format!("push failed: {e:#}"))
+                }
+            },
+        };
+        let _ = tx.send(SyncEvent::Done {
+            name: p.name.clone(),
+            state,
+            old_hash: None,
+            hash: repo.and_then(|r| r.update_hash.clone()),
+            msg,
+        });
+    }
+    run.duration_ms = started.elapsed().as_millis() as u64;
+    let _ = tx.send(SyncEvent::Finished(run.clone()));
+    run
+}
