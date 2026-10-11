@@ -40,7 +40,7 @@ code-sync status                                 # no network: branch, ahead/beh
 
 `init` writes `~/.config/code-sync/settings.toml` (once) and
 `~/.config/code-sync/workspaces/<folder>.toml` (the repo list and sync state,
-`root` = the folder). Every later command finds it as the default workspace
+`root` = the folder; a second folder of the same name gets `<folder>-2.toml`). Every later command finds it as the default workspace
 from anywhere. Prefer the file next to the code? `code-sync init --local`
 puts `code-sync.toml` in the folder instead; commands run inside that tree
 find it by walking up.
@@ -67,7 +67,8 @@ commands), `-q`, `--json`.
 
 - `init`: creates the global settings file if missing, then a workspace for
   the current folder (`--root DIR` for another) and makes it the default.
-  Rerunning is a no-op. Two folders with the same name need `--name`.
+  Rerunning is a no-op. A second folder with the same name becomes
+  `<name>-2` (then `-3`...); `--name` picks one yourself.
   `--local` keeps the workspace file in the folder and leaves the default
   alone. Both kinds are listed by `workspace list` and usable with `-w NAME`.
 - `add`: one path segment is an owner (org tried first, then user); two

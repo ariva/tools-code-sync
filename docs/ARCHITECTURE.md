@@ -69,7 +69,7 @@ others continue.
   comments on save; `toml_edit` was not added because the global file is
   rewritten only by `init`, `workspace default` and the TUI format switch.
 - **Workspace files live in the global dir** (`~/.config/code-sync/workspaces/<folder>.toml`,
-  `root` absolute) unless `init --local` puts `code-sync.toml` in the folder
+  `-2`, `-3` suffix when another folder of that name is registered, `root` absolute) unless `init --local` puts `code-sync.toml` in the folder
   (`root = "."`). The registry (`workspaces`, `default_workspace`) holds file
   paths; a directory entry (older registries) still resolves via its marker
   file (`registry_file`). `-w NAME` matches the file stem, or the folder name

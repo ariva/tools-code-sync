@@ -112,17 +112,19 @@ fn init_global_then_add_from_anywhere_and_sync() {
             .is_file()
     );
 
-    // same name, other folder -> refused
+    // same folder name elsewhere -> ws-2; an explicit clashing --name is refused
     let other = tmp.path().join("elsewhere/ws");
     std::fs::create_dir_all(&other).unwrap();
-    let out = run(&home, &other, &["init"]);
+    let out = csync(&home, &other, &["init", "--no-default"]);
+    assert!(out.contains("workspaces/ws-2.toml"), "{out}");
+    let out = run(&home, &other, &["init", "--name", "ws"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("already covers"));
-    csync(&home, &other, &["init", "--name", "ws2", "--no-default"]);
     let list = csync(&home, tmp.path(), &["workspace", "list"]);
-    assert!(list.contains("* ws ") && list.contains("  ws2 "), "{list}");
-    // rerun is a no-op
+    assert!(list.contains("* ws ") && list.contains("  ws-2 "), "{list}");
+    // reruns are no-ops, in both folders
     csync(&home, &ws, &["init"]);
+    assert!(csync(&home, &other, &["init"]).contains("ws-2.toml"));
     assert_eq!(
         csync(&home, tmp.path(), &["workspace", "list"])
             .lines()

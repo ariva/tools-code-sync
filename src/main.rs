@@ -227,36 +227,56 @@ fn real_main() -> Result<std::process::ExitCode> {
                 }
             }
             let fmt = format.or(global.defaults.format).unwrap_or(Format::Toml);
-            let name = name.unwrap_or_else(|| {
+            let explicit = name.is_some();
+            let base = name.unwrap_or_else(|| {
                 root.file_name()
                     .map(|f| f.to_string_lossy().to_string())
                     .unwrap_or_else(|| "root".into())
             });
-            let existing = if local {
-                config::workspace_in(&root)
-            } else {
-                config::pick_file(&config::workspaces_dir(), &name, fmt)
+            let covers = |f: &Path| -> Result<Option<Workspace>> {
+                let ws = Workspace::load(f)?;
+                let have = ws.root().canonicalize().unwrap_or(ws.root());
+                Ok((have == root).then_some(ws))
             };
-            let mut ws = match existing {
-                Some(f) => {
-                    let ws = Workspace::load(&f)?;
-                    let have = ws.root().canonicalize().unwrap_or(ws.root());
-                    if have != root {
-                        bail!(
-                            "{}: workspace {name:?} already covers {}; pick another --name",
-                            f.display(),
-                            have.display()
-                        );
+            let mut ws = if local {
+                match config::workspace_in(&root) {
+                    Some(f) => covers(&f)?
+                        .with_context(|| format!("{}: belongs to another root", f.display()))?,
+                    None => {
+                        Workspace::create_at(&root.join(format!("code-sync.{}", fmt.ext())), &root)
                     }
-                    ws
                 }
-                None if local => {
-                    Workspace::create_at(&root.join(format!("code-sync.{}", fmt.ext())), &root)
+            } else {
+                // folder name, then <name>-2, -3 ... until a free file or one that already covers root
+                let dir = config::workspaces_dir();
+                let mut n = 1;
+                loop {
+                    let name = if n == 1 {
+                        base.clone()
+                    } else {
+                        format!("{base}-{n}")
+                    };
+                    match config::pick_file(&dir, &name, fmt) {
+                        None => {
+                            break Workspace::create_at(
+                                &dir.join(format!("{name}.{}", fmt.ext())),
+                                &root,
+                            );
+                        }
+                        Some(f) => {
+                            if let Some(ws) = covers(&f)? {
+                                break ws;
+                            }
+                            if explicit {
+                                bail!(
+                                    "{}: workspace {name:?} already covers another folder; pick another --name",
+                                    f.display()
+                                );
+                            }
+                            n += 1;
+                        }
+                    }
                 }
-                None => Workspace::create_at(
-                    &config::workspaces_dir().join(format!("{name}.{}", fmt.ext())),
-                    &root,
-                ),
             };
             if let Some(a) = auth {
                 ws.data.opts.auth = Some(a);
