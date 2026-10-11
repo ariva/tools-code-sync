@@ -1,0 +1,97 @@
+# Architecture
+
+One binary crate (`tool-code-sync`) with a library side so integration tests
+can drive every module without a terminal. `code-sync` is `src/main.rs`;
+`csync` is `src/bin/csync.rs`, which `include!`s it.
+
+## Modules
+
+| file | role |
+|---|---|
+| `src/lib.rs` | module list, `now()` (RFC 3339 UTC) |
+| `src/config.rs` | `Global`, `WorkspaceFile`, `Workspace`, `Opts` (overridable knobs, all `Option`), enums `Format`/`Auth`/`SyncMode`/`OnDirty`/`State`/`Kind`; load/save by extension (JSON or TOML, atomic `.tmp` + rename); walk-up lookup; `resolve()` for `-C`/`-w`/cwd/default; `absorb_duplicates()` |
+| `src/git.rs` | wrappers over `git` on PATH: clone, `status -b --porcelain` parser, fetch, `pull --ff-only` with diverged detection, head, upstream head, remote url, stash push/pop, log range. `VERBOSITY` echoes commands at `-v` |
+| `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone), `repo_path()` from `structure` |
+| `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run` |
+| `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
+| `src/main.rs` | clap commands; `init` variants (url / `--mine` / `--dir`), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
+| `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
+| `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
+| `src/tui/progress.rs` | sync progress popup: counters, filtered lines, changelog |
+| `src/tui/workspaces.rs` | workspaces popup and history popup |
+| `src/tui/settings.rs` | settings popup |
+
+Tests: `tests/config.rs` (round trip JSON and TOML, precedence, walk-up,
+resolve order, absorb), `tests/git.rs` (porcelain parser; clone/fetch/pull/
+diverge/stash against a temp bare repo), `tests/github.rs` (URLs, Link
+header, fixture listing + merge), `tests/sync.rs` (the whole state machine
+against a bare remote: clone, ff, fetch mode, dirty ask/fetch/stash/skip,
+diverged, error), `tests/tui.rs` (reducer and a headless render of every
+screen through `TestBackend`), `tests/render_snapshot.rs` (prints the
+dashboard). No test touches the network.
+
+## Flow
+
+```
+main / tui ──► config::resolve ──► Workspace
+                 │
+ init/refresh ──► github::list_* ──► merge_listing ──► Workspace.save
+                 │
+ sync ──► sync::select ──► sync::plan (git status per repo) ──► sync::run
+                                                               │ workers (thread::scope)
+                                                               ├─ git clone/fetch/pull/stash
+                                                               ├─ Workspace.save after each repo
+                                                               └─ SyncEvent ──► CLI printer | TUI reducer
+```
+
+`sync::run` never prints and never asks directly: the dirty question is a
+callback (`&dyn Fn(&str) -> OnDirty + Sync`). The CLI passes an inquire
+prompt; the TUI passes a closure that sends `Msg::Dirty { reply }` to the UI
+thread and blocks on the reply channel, so only that worker waits while the
+others continue.
+
+## Decisions
+
+- **Shell out to git**, no libgit2: reuses the user's SSH agent, credential
+  helper and config; the same choice git-same made.
+- **No async**: discovery is a handful of blocking requests (`ureq`); sync
+  parallelism is `std::thread::scope` with a `Mutex<VecDeque>` work queue.
+- **Workspace file is the state**: `updated_at` / `update_hash` / `state`
+  live next to the repo entry (decision 5 in the plan). Saved after every
+  repo under one mutex. `ponytail: one Mutex around the whole workspace;
+  per-repo locking if 32 threads contend.`
+- **Repo key is `path`**, not `name`: two owners can share a repo name.
+- **Formats by extension**: one struct, `serde_json` or `toml` chosen by the
+  file name, written back the same way. TOML has no `null`, so optional
+  fields are omitted in both formats. Defaults: global `settings.toml`
+  (human-written, rarely rewritten), workspace `code-sync.json`
+  (tool-written). The `toml` crate drops comments on save; `toml_edit` was
+  not added because the global file is rewritten only by `init --global` and
+  `workspace default`.
+- **Duplicates fold into the owner group**: a `single` repo later covered by
+  its owner's listing keeps its sync flag, hash and `on_dirty` but moves
+  under the owner (`absorb_duplicates`).
+- **Default `sync_mode` is `pull`** (fast-forward clean repos); dirty repos
+  go through `on_dirty`, default fetch only. Nothing resets, cleans or
+  force-pulls; diverged is reported, not resolved.
+- **TUI is a reducer**: `app.rs` has no terminal code; `mod.rs` maps
+  crossterm keys to `Key` and draws. Tests feed `Msg`/`Key` and read state,
+  or render into `TestBackend`. `ponytail: one match over Key per screen in
+  app.rs; split per screen past ~400 lines.`
+- **The inquire picker stayed** for CLI prompts (`refresh`, `init --mine`,
+  the dirty question); `select` opens the dashboard.
+- **Not built** (from git-same, deliberately): discovery cache with TTL,
+  setup wizard, macOS app, Finder badges, launchd monitor, `reset`, provider
+  trait. GitLab is a later `gitlab.rs` next to `github.rs`; `Kind` already
+  has room.
+
+## Relation to git-same
+
+Shape borrowed from [git-same](https://github.com/zaai-com/git-same) (MIT):
+workspace marker found by walking up, global defaults + workspace overrides,
+plan-then-act with `--dry-run`, fetch/pull modes with ff-only, skip-dirty
+semantics, `status -b --porcelain` parsing, parallel sync, the dashboard /
+progress / settings / workspaces screens. Nothing was copied; the pieces
+were re-implemented from reading. The feature-by-feature comparison is in
+`.private/docs/code-sync-plan.md` ("Coverage").

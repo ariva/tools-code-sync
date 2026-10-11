@@ -1,0 +1,616 @@
+//! Global settings (`~/.config/code-sync/settings.toml`) and workspace file
+//! (`code-sync.json`): structs, lookup, precedence merge, atomic save.
+//!
+//! Either file may be JSON or TOML; the extension decides and a file is
+//! written back in the format it was read from.
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::path::{Path, PathBuf};
+
+pub const WS_BASENAME: &str = "code-sync";
+pub const GLOBAL_BASENAME: &str = "settings";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Json,
+    Toml,
+}
+
+impl Format {
+    pub fn from_path(p: &Path) -> Result<Format> {
+        match p.extension().and_then(|e| e.to_str()) {
+            Some("json") => Ok(Format::Json),
+            Some("toml") => Ok(Format::Toml),
+            _ => bail!("{}: config file must end in .json or .toml", p.display()),
+        }
+    }
+    pub fn ext(self) -> &'static str {
+        match self {
+            Format::Json => "json",
+            Format::Toml => "toml",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    #[default]
+    Https,
+    Ssh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncMode {
+    #[default]
+    Pull,
+    Fetch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OnDirty {
+    #[default]
+    Fetch,
+    Stash,
+    Skip,
+}
+
+impl OnDirty {
+    pub const ALL: [OnDirty; 3] = [OnDirty::Fetch, OnDirty::Stash, OnDirty::Skip];
+    pub fn label(self) -> &'static str {
+        match self {
+            OnDirty::Fetch => "fetch only (default)",
+            OnDirty::Stash => "stash, pull, pop",
+            OnDirty::Skip => "skip",
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            OnDirty::Fetch => "fetch",
+            OnDirty::Stash => "stash",
+            OnDirty::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum State {
+    #[default]
+    New,
+    UpToDate,
+    NeedsUpdate,
+    Dirty,
+    Diverged,
+    Missing,
+    Gone,
+    Error,
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::New => "new",
+            State::UpToDate => "up-to-date",
+            State::NeedsUpdate => "needs-update",
+            State::Dirty => "dirty",
+            State::Diverged => "diverged",
+            State::Missing => "missing",
+            State::Gone => "gone",
+            State::Error => "error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CloneOpts {
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub submodules: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Filters {
+    #[serde(default)]
+    pub include_archived: bool,
+    #[serde(default)]
+    pub include_forks: bool,
+}
+
+/// Overridable knobs. Every field optional so the same struct serves as
+/// built-in defaults, global defaults, and workspace overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Opts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Format>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concurrency: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_mode: Option<SyncMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_dirty: Option<OnDirty>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone: Option<CloneOpts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
+}
+
+impl Opts {
+    /// `self` wins over `base` field by field.
+    pub fn over(self, base: &Opts) -> Opts {
+        Opts {
+            format: self.format.or(base.format),
+            auth: self.auth.or(base.auth),
+            structure: self.structure.or_else(|| base.structure.clone()),
+            concurrency: self.concurrency.or(base.concurrency),
+            sync_mode: self.sync_mode.or(base.sync_mode),
+            on_dirty: self.on_dirty.or(base.on_dirty),
+            clone: self.clone.or(base.clone),
+            filters: self.filters.or(base.filters),
+        }
+    }
+    pub fn builtin() -> Opts {
+        Opts {
+            format: Some(Format::Json),
+            auth: Some(Auth::Https),
+            structure: Some("{owner}/{repo}".into()),
+            concurrency: Some(4),
+            sync_mode: Some(SyncMode::Pull),
+            on_dirty: Some(OnDirty::Fetch),
+            clone: Some(CloneOpts::default()),
+            filters: Some(Filters::default()),
+        }
+    }
+    // Getters for a fully merged Opts (every field Some after `.over(&builtin())`).
+    pub fn format(&self) -> Format {
+        self.format.unwrap_or(Format::Json)
+    }
+    pub fn auth(&self) -> Auth {
+        self.auth.unwrap_or_default()
+    }
+    pub fn structure(&self) -> &str {
+        self.structure.as_deref().unwrap_or("{owner}/{repo}")
+    }
+    pub fn concurrency(&self) -> usize {
+        self.concurrency.unwrap_or(4).clamp(1, 32)
+    }
+    pub fn sync_mode(&self) -> SyncMode {
+        self.sync_mode.unwrap_or_default()
+    }
+    pub fn on_dirty(&self) -> OnDirty {
+        self.on_dirty.unwrap_or_default()
+    }
+    pub fn clone_opts(&self) -> CloneOpts {
+        self.clone.unwrap_or_default()
+    }
+    pub fn filters(&self) -> Filters {
+        self.filters.unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Global {
+    #[serde(default = "one")]
+    pub version: u32,
+    #[serde(default)]
+    pub defaults: Opts,
+    #[serde(default)]
+    pub workspaces: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace: Option<PathBuf>,
+}
+
+fn one() -> u32 {
+    1
+}
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    GithubUser,
+    GithubOrg,
+    GithubMine,
+    Single,
+    Dir,
+}
+
+impl Kind {
+    pub fn is_listed(self) -> bool {
+        matches!(self, Kind::GithubUser | Kind::GithubOrg | Kind::GithubMine)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Description {
+    #[serde(default)]
+    pub short: String,
+    #[serde(default)]
+    pub long: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Repo {
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    pub sync: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_dirty: Option<OnDirty>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fork: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_hash: Option<String>,
+    #[serde(default)]
+    pub state: State,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Description::is_empty")]
+    pub description: Description,
+}
+
+impl Description {
+    pub fn is_empty(&self) -> bool {
+        self.short.is_empty() && self.long.is_empty()
+    }
+}
+
+impl Repo {
+    pub fn new(name: &str, url: &str, path: &str) -> Repo {
+        Repo {
+            name: name.into(),
+            url: url.into(),
+            ssh_url: None,
+            auth: None,
+            sync: true,
+            on_dirty: None,
+            path: path.into(),
+            default_branch: None,
+            archived: false,
+            fork: false,
+            pushed_at: None,
+            updated_at: None,
+            update_hash: None,
+            state: State::New,
+            error: None,
+            description: Description::default(),
+        }
+    }
+    pub fn hash8(&self) -> &str {
+        self.update_hash
+            .as_deref()
+            .map(|h| &h[..h.len().min(8)])
+            .unwrap_or("-")
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Group {
+    pub url: String,
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Filters>,
+    #[serde(default)]
+    pub repos: Vec<Repo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceFile {
+    #[serde(default = "one")]
+    pub version: u32,
+    #[serde(default = "dot")]
+    pub root: String,
+    #[serde(flatten)]
+    pub opts: Opts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_synced: Option<String>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+}
+
+fn dot() -> String {
+    ".".into()
+}
+
+impl Default for WorkspaceFile {
+    fn default() -> Self {
+        WorkspaceFile {
+            version: 1,
+            root: dot(),
+            opts: Opts::default(),
+            last_synced: None,
+            groups: vec![],
+        }
+    }
+}
+
+/// A loaded workspace: where its file lives plus its contents.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub file: PathBuf,
+    pub data: WorkspaceFile,
+}
+
+impl Workspace {
+    pub fn load(file: &Path) -> Result<Workspace> {
+        Ok(Workspace {
+            file: file.to_path_buf(),
+            data: load(file)?,
+        })
+    }
+    pub fn create(dir: &Path, format: Format) -> Workspace {
+        Workspace {
+            file: dir.join(format!("{WS_BASENAME}.{}", format.ext())),
+            data: WorkspaceFile::default(),
+        }
+    }
+    pub fn save(&self) -> Result<()> {
+        save(&self.file, &self.data)
+    }
+    /// Directory the repo paths are relative to.
+    pub fn root(&self) -> PathBuf {
+        let dir = self.file.parent().unwrap_or(Path::new("."));
+        if self.data.root == "." {
+            dir.to_path_buf()
+        } else {
+            dir.join(&self.data.root)
+        }
+    }
+    pub fn repo_dir(&self, r: &Repo) -> PathBuf {
+        self.root().join(&r.path)
+    }
+    pub fn format(&self) -> Format {
+        Format::from_path(&self.file).unwrap_or(Format::Json)
+    }
+    pub fn history_file(&self) -> PathBuf {
+        self.file
+            .with_file_name(format!("{WS_BASENAME}.history.json"))
+    }
+    /// Effective options: workspace over global over built-in.
+    pub fn opts(&self, global: &Global) -> Opts {
+        self.data
+            .opts
+            .clone()
+            .over(&global.defaults)
+            .over(&Opts::builtin())
+    }
+    pub fn repos(&self) -> impl Iterator<Item = &Repo> {
+        self.data.groups.iter().flat_map(|g| g.repos.iter())
+    }
+    pub fn repos_mut(&mut self) -> impl Iterator<Item = &mut Repo> {
+        self.data.groups.iter_mut().flat_map(|g| g.repos.iter_mut())
+    }
+    pub fn repo_count(&self) -> usize {
+        self.repos().count()
+    }
+    /// `path` is the unique key of a repo inside a workspace (names can repeat across owners).
+    pub fn find_repo_mut(&mut self, path: &str) -> Option<&mut Repo> {
+        self.repos_mut().find(|r| r.path == path)
+    }
+    /// Move repos that another group already holds under the same URL into group `url`
+    /// (a `single` repo later covered by its owner's listing). Empty groups are dropped.
+    pub fn absorb_duplicates(&mut self, url: &str) {
+        let Some(gi) = self.data.groups.iter().position(|g| g.url == url) else {
+            return;
+        };
+        let urls: Vec<String> = self.data.groups[gi]
+            .repos
+            .iter()
+            .map(|r| r.url.to_lowercase())
+            .collect();
+        let mut moved = vec![];
+        for (i, g) in self.data.groups.iter_mut().enumerate() {
+            if i != gi {
+                let (dup, keep): (Vec<Repo>, Vec<Repo>) = g
+                    .repos
+                    .drain(..)
+                    .partition(|r| urls.contains(&r.url.to_lowercase()));
+                g.repos = keep;
+                moved.extend(dup);
+            }
+        }
+        for old in moved {
+            if let Some(r) = self.data.groups[gi]
+                .repos
+                .iter_mut()
+                .find(|r| r.url.eq_ignore_ascii_case(&old.url))
+            {
+                // keep the listing's metadata, the old entry's sync state and history
+                let meta = r.clone();
+                *r = Repo {
+                    description: meta.description,
+                    default_branch: meta.default_branch,
+                    archived: meta.archived,
+                    fork: meta.fork,
+                    pushed_at: meta.pushed_at,
+                    ssh_url: meta.ssh_url.or(old.ssh_url.clone()),
+                    ..old
+                };
+            }
+        }
+        self.data
+            .groups
+            .retain(|g| !g.repos.is_empty() || g.kind.is_listed());
+    }
+    /// Group by URL, creating it when missing.
+    pub fn group_mut(&mut self, url: &str, kind: Kind) -> &mut Group {
+        if let Some(i) = self.data.groups.iter().position(|g| g.url == url) {
+            return &mut self.data.groups[i];
+        }
+        self.data.groups.push(Group {
+            url: url.into(),
+            kind,
+            listed_at: None,
+            filters: None,
+            repos: vec![],
+        });
+        self.data.groups.last_mut().unwrap()
+    }
+}
+
+// ---- files -----------------------------------------------------------------
+
+pub fn load<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    let v = match Format::from_path(path)? {
+        Format::Json => {
+            serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?
+        }
+        Format::Toml => {
+            toml::from_str(&text).with_context(|| format!("parse {}", path.display()))?
+        }
+    };
+    Ok(v)
+}
+
+/// Write `.tmp` next to the target, then rename over it.
+pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let text = match Format::from_path(path)? {
+        Format::Json => serde_json::to_string_pretty(value)? + "\n",
+        Format::Toml => toml::to_string_pretty(value)?,
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("rename to {}", path.display()))?;
+    Ok(())
+}
+
+/// `<dir>/<base>.toml` or `.json`, preferring `prefer`; warns when both exist.
+fn pick_file(dir: &Path, base: &str, prefer: Format) -> Option<PathBuf> {
+    let other = if prefer == Format::Json {
+        Format::Toml
+    } else {
+        Format::Json
+    };
+    let a = dir.join(format!("{base}.{}", prefer.ext()));
+    let b = dir.join(format!("{base}.{}", other.ext()));
+    match (a.is_file(), b.is_file()) {
+        (true, true) => {
+            eprintln!(
+                "warning: both {} and {} exist; using {}",
+                a.display(),
+                b.display(),
+                a.display()
+            );
+            Some(a)
+        }
+        (true, false) => Some(a),
+        (false, true) => Some(b),
+        _ => None,
+    }
+}
+
+pub fn global_dir() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(x) if !x.is_empty() => PathBuf::from(x),
+        _ => std::env::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config"),
+    }
+    .join(WS_BASENAME)
+}
+
+/// Existing global file, or the path a new one would get (`settings.toml`).
+pub fn global_path() -> PathBuf {
+    let dir = global_dir();
+    pick_file(&dir, GLOBAL_BASENAME, Format::Toml).unwrap_or_else(|| dir.join("settings.toml"))
+}
+
+pub fn load_global() -> Result<Global> {
+    let p = global_path();
+    if p.is_file() {
+        load(&p)
+    } else {
+        Ok(Global {
+            version: 1,
+            ..Global::default()
+        })
+    }
+}
+
+pub fn save_global(g: &Global) -> Result<()> {
+    save(&global_path(), g)
+}
+
+/// Walk up from `start` to the nearest `code-sync.json|toml`.
+pub fn find_workspace(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find_map(|d| pick_file(d, WS_BASENAME, Format::Json))
+}
+
+/// Marker file inside `dir`, if any.
+pub fn workspace_in(dir: &Path) -> Option<PathBuf> {
+    pick_file(dir, WS_BASENAME, Format::Json)
+}
+
+/// Resolve the workspace file for a command.
+/// `config` = `--config FILE`; `name` = `-w PATH|NAME`; else walk up from cwd, else default.
+pub fn resolve(
+    global: &Global,
+    config: Option<&Path>,
+    name: Option<&str>,
+    cwd: &Path,
+) -> Result<PathBuf> {
+    if let Some(c) = config {
+        return Ok(c.to_path_buf());
+    }
+    if let Some(n) = name {
+        let p = Path::new(n);
+        if p.is_dir() {
+            return workspace_in(p)
+                .ok_or_else(|| anyhow!("{}: no code-sync.json or code-sync.toml", n));
+        }
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        let hits: Vec<&PathBuf> = global
+            .workspaces
+            .iter()
+            .filter(|w| w.file_name().and_then(|f| f.to_str()) == Some(n) || w.as_os_str() == n)
+            .collect();
+        return match hits.len() {
+            1 => workspace_in(hits[0])
+                .ok_or_else(|| anyhow!("{}: registered but no marker file", hits[0].display())),
+            0 => bail!("workspace {n:?} not registered; see `code-sync workspace list`"),
+            _ => bail!("workspace name {n:?} is ambiguous; give the path"),
+        };
+    }
+    if let Some(f) = find_workspace(cwd) {
+        return Ok(f);
+    }
+    if let Some(d) = &global.default_workspace
+        && let Some(f) = workspace_in(d)
+    {
+        return Ok(f);
+    }
+    bail!("no workspace here: run `code-sync init <url>` or `-w <workspace>`")
+}

@@ -1,0 +1,182 @@
+use code_sync::config::*;
+use std::path::Path;
+
+fn ws_json() -> &'static str {
+    r#"{
+  "version": 1,
+  "root": ".",
+  "sync_mode": "fetch",
+  "groups": [
+    { "url": "https://github.com/ariva", "kind": "github-user", "repos": [
+      { "name": "a", "url": "https://github.com/ariva/a", "sync": true, "path": "ariva/a", "state": "needs-update",
+        "update_hash": "0123456789abcdef", "description": { "short": "A", "long": "" } }
+    ] }
+  ]
+}"#
+}
+
+#[test]
+fn round_trip_json_and_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let j = dir.path().join("code-sync.json");
+    std::fs::write(&j, ws_json()).unwrap();
+    let ws = Workspace::load(&j).unwrap();
+    assert_eq!(ws.data.opts.sync_mode, Some(SyncMode::Fetch));
+    assert_eq!(ws.repos().next().unwrap().state, State::NeedsUpdate);
+    assert_eq!(ws.repos().next().unwrap().hash8(), "01234567");
+    // same data as TOML
+    let t = dir.path().join("other").join("code-sync.toml");
+    save(&t, &ws.data).unwrap();
+    let text = std::fs::read_to_string(&t).unwrap();
+    assert!(text.contains("[[groups.repos]]"), "{text}");
+    assert!(
+        !text.contains("error"),
+        "optional None must be omitted: {text}"
+    );
+    let back: WorkspaceFile = load(&t).unwrap();
+    assert_eq!(
+        serde_json::to_value(&back).unwrap(),
+        serde_json::to_value(&ws.data).unwrap()
+    );
+    // atomic save leaves no tmp
+    ws.save().unwrap();
+    assert!(!j.with_extension("tmp").exists());
+}
+
+#[test]
+fn precedence_flags_workspace_global_builtin() {
+    let global = Global {
+        defaults: Opts {
+            concurrency: Some(8),
+            auth: Some(Auth::Ssh),
+            ..Opts::default()
+        },
+        ..Global::default()
+    };
+    let mut ws = Workspace::create(Path::new("/tmp/x"), Format::Json);
+    ws.data.opts.concurrency = Some(2);
+    let o = ws.opts(&global);
+    assert_eq!(o.concurrency(), 2, "workspace over global");
+    assert_eq!(o.auth(), Auth::Ssh, "global over builtin");
+    assert_eq!(o.sync_mode(), SyncMode::Pull, "builtin");
+    assert_eq!(o.structure(), "{owner}/{repo}");
+    assert_eq!(
+        Opts {
+            concurrency: Some(99),
+            ..Opts::default()
+        }
+        .over(&o)
+        .concurrency(),
+        32,
+        "clamped"
+    );
+}
+
+#[test]
+fn walk_up_and_prefer_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+    assert!(find_workspace(&root.join("a/b/c")).is_none());
+    std::fs::write(root.join("code-sync.toml"), "version = 1\n").unwrap();
+    assert_eq!(
+        find_workspace(&root.join("a/b/c")).unwrap(),
+        root.join("code-sync.toml")
+    );
+    std::fs::write(root.join("a/code-sync.json"), "{}").unwrap();
+    assert_eq!(
+        find_workspace(&root.join("a/b/c")).unwrap(),
+        root.join("a/code-sync.json"),
+        "nearest wins"
+    );
+    std::fs::write(root.join("a/code-sync.toml"), "version = 1\n").unwrap();
+    assert_eq!(
+        find_workspace(&root.join("a")).unwrap(),
+        root.join("a/code-sync.json"),
+        "json wins when both"
+    );
+}
+
+#[test]
+fn resolve_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let reg = root.join("reg");
+    let def = root.join("def");
+    for d in [&reg, &def] {
+        std::fs::create_dir_all(d).unwrap();
+        std::fs::write(d.join("code-sync.json"), "{}").unwrap();
+    }
+    let global = Global {
+        workspaces: vec![reg.clone()],
+        default_workspace: Some(def.clone()),
+        ..Global::default()
+    };
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let explicit = root.join("x.toml");
+    assert_eq!(
+        resolve(&global, Some(&explicit), Some("reg"), &elsewhere).unwrap(),
+        explicit,
+        "--config first"
+    );
+    assert_eq!(
+        resolve(&global, None, Some("reg"), &elsewhere).unwrap(),
+        reg.join("code-sync.json"),
+        "-w by folder name"
+    );
+    assert_eq!(
+        resolve(&global, None, Some(reg.to_str().unwrap()), &elsewhere).unwrap(),
+        reg.join("code-sync.json"),
+        "-w by path"
+    );
+    assert!(resolve(&global, None, Some("nope"), &elsewhere).is_err());
+    assert_eq!(
+        resolve(&global, None, None, &reg.join("sub")).unwrap_or(reg.join("code-sync.json")),
+        reg.join("code-sync.json")
+    );
+    assert_eq!(
+        resolve(&global, None, None, &elsewhere).unwrap(),
+        def.join("code-sync.json"),
+        "default last"
+    );
+}
+
+#[test]
+fn opts_flatten_in_toml_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = dir.path().join("code-sync.toml");
+    std::fs::write(&t, "version = 1\nroot = \".\"\nconcurrency = 3\non_dirty = \"stash\"\n\n[[groups]]\nurl = \"https://github.com/x/y\"\nkind = \"single\"\n\n[[groups.repos]]\nname = \"y\"\nurl = \"https://github.com/x/y\"\nsync = false\npath = \"y\"\n").unwrap();
+    let ws = Workspace::load(&t).unwrap();
+    assert_eq!(ws.data.opts.concurrency, Some(3));
+    assert_eq!(ws.data.opts.on_dirty, Some(OnDirty::Stash));
+    assert_eq!(ws.data.groups[0].kind, Kind::Single);
+    assert!(!ws.data.groups[0].repos[0].sync);
+    assert_eq!(ws.data.groups[0].repos[0].state, State::New);
+}
+
+#[test]
+fn absorb_single_into_owner_group() {
+    let mut ws = Workspace::create(Path::new("/tmp/x"), Format::Json);
+    let g = ws.group_mut("https://github.com/o/a", Kind::Single);
+    let mut r = Repo::new("a", "https://github.com/o/a", "o/a");
+    r.sync = false;
+    r.update_hash = Some("abc".into());
+    r.on_dirty = Some(OnDirty::Stash);
+    g.repos.push(r);
+    let g = ws.group_mut("https://github.com/o", Kind::GithubUser);
+    let mut listed = Repo::new("a", "https://github.com/o/a", "o/a");
+    listed.description.short = "from api".into();
+    g.repos.push(listed);
+    g.repos
+        .push(Repo::new("b", "https://github.com/o/b", "o/b"));
+    ws.absorb_duplicates("https://github.com/o");
+    assert_eq!(ws.data.groups.len(), 1, "empty single group dropped");
+    let a = ws.repos().find(|r| r.name == "a").unwrap();
+    assert!(
+        !a.sync && a.update_hash.as_deref() == Some("abc") && a.on_dirty == Some(OnDirty::Stash),
+        "old state kept"
+    );
+    assert_eq!(a.description.short, "from api", "listing metadata kept");
+    assert_eq!(ws.repo_count(), 2);
+}

@@ -1,0 +1,23 @@
+//! Settings popup: workspace-level overrides, saved on change.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::widgets::{List, ListItem, ListState};
+
+use super::app::SETTINGS;
+use super::{App, clear_block};
+
+pub fn draw(f: &mut Frame, app: &App, area: Rect) {
+    let inner = clear_block(f, area, "settings (this workspace)");
+    let items: Vec<ListItem> = SETTINGS
+        .iter()
+        .enumerate()
+        .map(|(i, k)| ListItem::new(format!("{k:<14} {}", app.setting_value(i))))
+        .collect();
+    let list = List::new(items)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("> ");
+    let mut st = ListState::default().with_selected(Some(app.settings_cursor));
+    f.render_stateful_widget(list, inner, &mut st);
+}

@@ -1,3 +1,840 @@
-fn main() {
-    println!("Hello, world!");
+// `code-sync` / `csync`: CLI entry. Resolves the workspace, dispatches commands.
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use code_sync::config::{
+    self, Auth, Format, Global, Kind, OnDirty, Repo, State, SyncMode, Workspace,
+};
+use code_sync::{git, github, history, sync, tui};
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc;
+
+#[derive(Parser)]
+#[command(
+    name = "code-sync",
+    version,
+    about = "Keep a set of git repositories cloned and up to date"
+)]
+struct Cli {
+    /// Workspace file to use (no walking up from cwd)
+    #[arg(short = 'C', long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Registered workspace by path or unique folder name
+    #[arg(short = 'w', long, global = true, value_name = "PATH|NAME")]
+    workspace: Option<String>,
+    /// More output (repeatable: echoes git commands)
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+    /// Only errors
+    #[arg(short, long, global = true)]
+    quiet: bool,
+    /// Machine-readable output
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create a workspace from an owner URL, a repo URL, your own account, or a folder
+    Init {
+        /// https://github.com/<owner> or https://github.com/<owner>/<repo>
+        url: Option<String>,
+        /// Your own repos and orgs (needs a token)
+        #[arg(long, conflicts_with_all = ["url", "dir"])]
+        mine: bool,
+        /// Import existing clones under this folder
+        #[arg(long, conflicts_with = "url", value_name = "FOLDER")]
+        dir: Option<PathBuf>,
+        /// Folder depth to scan with --dir
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+        /// Also register the workspace in the global settings
+        #[arg(long)]
+        global: bool,
+        /// With --global: make it the default workspace
+        #[arg(long, requires = "global")]
+        default: bool,
+        /// Workspace root (default: cwd)
+        #[arg(long)]
+        root: Option<PathBuf>,
+        #[arg(long, value_enum)]
+        auth: Option<Auth>,
+        /// Format of the new workspace file
+        #[arg(long, value_enum)]
+        format: Option<Format>,
+        #[arg(long)]
+        include_archived: bool,
+        #[arg(long)]
+        include_forks: bool,
+        /// No prompts: clone everything now
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Clone missing repos and update the rest
+    Sync {
+        /// Repo names (default: every repo with sync=true)
+        names: Vec<String>,
+        /// Include repos with sync=false
+        #[arg(long)]
+        all: bool,
+        /// Never move a branch: fetch and report
+        #[arg(long, conflicts_with = "pull")]
+        fetch_only: bool,
+        /// Fast-forward clean repos even if the workspace says fetch
+        #[arg(long)]
+        pull: bool,
+        /// Print the plan and exit
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// Parallel repos (1..32)
+        #[arg(short, long)]
+        concurrency: Option<usize>,
+        /// Re-list GitHub groups first
+        #[arg(long)]
+        refresh: bool,
+        /// No prompts: dirty repos get fetch only, new repos are cloned
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Show every repo: branch, ahead/behind, local changes, last sync
+    Status {
+        names: Vec<String>,
+        /// Run git fetch first
+        #[arg(long)]
+        fetch: bool,
+        /// Only repos with local changes
+        #[arg(long)]
+        uncommitted: bool,
+        /// Only repos behind upstream
+        #[arg(long)]
+        behind: bool,
+    },
+    /// Re-list GitHub groups: add new repos, mark gone ones
+    Refresh {
+        /// Enable and clone new repos without asking
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Turn repos on and off (opens the TUI)
+    Select,
+    /// Terminal dashboard (same as running without a command)
+    Tui,
+    /// Registered workspaces
+    Workspace {
+        #[command(subcommand)]
+        cmd: WsCmd,
+    },
+    /// Last sync runs
+    History {
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum WsCmd {
+    List,
+    /// Set (or show) the default workspace
+    Default {
+        target: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+}
+
+fn main() -> std::process::ExitCode {
+    match real_main() {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+fn real_main() -> Result<std::process::ExitCode> {
+    let cli = Cli::parse();
+    git::VERBOSITY.store(cli.verbose, std::sync::atomic::Ordering::Relaxed);
+    let global = config::load_global()?;
+    let cwd = std::env::current_dir()?;
+    let ok = std::process::ExitCode::SUCCESS;
+    let open = |global: &Global| -> Result<Workspace> {
+        let f = config::resolve(
+            global,
+            cli.config.as_deref(),
+            cli.workspace.as_deref(),
+            &cwd,
+        )?;
+        Workspace::load(&f)
+    };
+    match cli.cmd {
+        None | Some(Cmd::Tui) | Some(Cmd::Select) => {
+            let ws = match open(&global) {
+                Ok(ws) => ws,
+                Err(e) if cli.cmd.is_none() => {
+                    workspace_list(&global, cli.json)?;
+                    eprintln!("{e}");
+                    return Ok(ok);
+                }
+                Err(e) => return Err(e),
+            };
+            tui::run(ws, global)?;
+            Ok(ok)
+        }
+        Some(Cmd::Init {
+            url,
+            mine,
+            dir,
+            depth,
+            global: reg,
+            default,
+            root,
+            auth,
+            format,
+            include_archived,
+            include_forks,
+            yes,
+        }) => {
+            let root = root.map(|r| cwd.join(r)).unwrap_or(cwd.clone());
+            let filters = config::Filters {
+                include_archived,
+                include_forks,
+            };
+            let mut global = global;
+            let mut ws = match config::workspace_in(&root) {
+                Some(f) => Workspace::load(&f)?,
+                None => {
+                    let fmt = format.or(global.defaults.format).unwrap_or(Format::Json);
+                    Workspace::create(&root, fmt)
+                }
+            };
+            if let Some(a) = auth {
+                ws.data.opts.auth = Some(a);
+            }
+            let opts = ws.opts(&global);
+            let new: Vec<String> = if mine {
+                init_mine(&mut ws, &opts, filters, yes)?
+            } else if let Some(d) = dir {
+                init_dir(&mut ws, &cwd.join(d), depth)?
+            } else {
+                let url = url.context("give a URL, --mine or --dir")?;
+                init_url(&mut ws, &url, &opts, filters)?
+            };
+            ws.save()?;
+            if reg {
+                let r = ws.root().canonicalize()?;
+                if !global.workspaces.contains(&r) {
+                    global.workspaces.push(r.clone());
+                }
+                if default {
+                    global.default_workspace = Some(r);
+                }
+                config::save_global(&global)?;
+            }
+            if !cli.quiet {
+                println!(
+                    "{}: {} repos ({} new)",
+                    ws.file.display(),
+                    ws.repo_count(),
+                    new.len()
+                );
+                println!(
+                    "tip: add code-sync.history.json to .gitignore (sync run log, rewritten every run)"
+                );
+            }
+            let to_clone: Vec<&Repo> = ws
+                .repos()
+                .filter(|r| r.sync && !git::is_repo(&ws.repo_dir(r)))
+                .collect();
+            if !to_clone.is_empty()
+                && (yes || confirm(&format!("Clone {} repos now?", to_clone.len()), true))
+            {
+                let names: Vec<String> = to_clone.iter().map(|r| r.path.clone()).collect();
+                return run_sync(
+                    ws,
+                    &global,
+                    names,
+                    false,
+                    opts.sync_mode(),
+                    None,
+                    false,
+                    true,
+                    cli.quiet,
+                    cli.json,
+                );
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Sync {
+            names,
+            all,
+            fetch_only,
+            pull,
+            dry_run,
+            concurrency,
+            refresh,
+            yes,
+        }) => {
+            let mut ws = open(&global)?;
+            let opts = ws.opts(&global);
+            if refresh {
+                let new = do_refresh(&mut ws, &opts, yes)?;
+                ws.save()?;
+                if !cli.quiet && !new.is_empty() {
+                    println!("{} new repos", new.len());
+                }
+            }
+            let mode = if fetch_only {
+                SyncMode::Fetch
+            } else if pull {
+                SyncMode::Pull
+            } else {
+                opts.sync_mode()
+            };
+            run_sync(
+                ws,
+                &global,
+                names,
+                all,
+                mode,
+                concurrency,
+                dry_run,
+                yes,
+                cli.quiet,
+                cli.json,
+            )
+        }
+        Some(Cmd::Status {
+            names,
+            fetch,
+            uncommitted,
+            behind,
+        }) => {
+            let ws = open(&global)?;
+            status(&ws, &names, fetch, uncommitted, behind, cli.json)?;
+            Ok(ok)
+        }
+        Some(Cmd::Refresh { yes }) => {
+            let mut ws = open(&global)?;
+            let opts = ws.opts(&global);
+            let new = do_refresh(&mut ws, &opts, yes)?;
+            ws.save()?;
+            if !cli.quiet {
+                println!(
+                    "{} new, {} gone",
+                    new.len(),
+                    ws.repos().filter(|r| r.state == State::Gone).count()
+                );
+            }
+            if yes && !new.is_empty() {
+                return run_sync(
+                    ws,
+                    &global,
+                    new,
+                    false,
+                    opts.sync_mode(),
+                    None,
+                    false,
+                    true,
+                    cli.quiet,
+                    cli.json,
+                );
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Workspace { cmd: WsCmd::List }) => {
+            workspace_list(&global, cli.json)?;
+            Ok(ok)
+        }
+        Some(Cmd::Workspace {
+            cmd: WsCmd::Default { target, clear },
+        }) => {
+            let mut global = global;
+            if clear {
+                global.default_workspace = None;
+            } else if let Some(t) = target {
+                let f = config::resolve(&global, None, Some(&t), &cwd)?;
+                global.default_workspace = Some(f.parent().unwrap().canonicalize()?);
+            }
+            config::save_global(&global)?;
+            match &global.default_workspace {
+                Some(d) => println!("{}", d.display()),
+                None => println!("(no default workspace)"),
+            }
+            Ok(ok)
+        }
+        Some(Cmd::History { n }) => {
+            let ws = open(&global)?;
+            let runs = history::read(&ws.history_file());
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&runs[..runs.len().min(n)])?
+                );
+            } else {
+                println!(
+                    "{:<20} {:>8} {:>5} {:>7} {:>6} {:>7} {:>6}",
+                    "started", "ms", "total", "updated", "failed", "skipped", "cloned"
+                );
+                for r in runs.iter().take(n) {
+                    println!(
+                        "{:<20} {:>8} {:>5} {:>7} {:>6} {:>7} {:>6}",
+                        r.started_at,
+                        r.duration_ms,
+                        r.total,
+                        r.updated,
+                        r.failed,
+                        r.skipped,
+                        r.cloned
+                    );
+                }
+            }
+            Ok(ok)
+        }
+    }
+}
+
+fn tty() -> bool {
+    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+}
+
+fn confirm(msg: &str, default: bool) -> bool {
+    if !tty() {
+        return default;
+    }
+    inquire::Confirm::new(msg)
+        .with_default(default)
+        .prompt()
+        .unwrap_or(false)
+}
+
+/// Multi-select over repo names; returns the chosen names. Non-tty: `preselected` as is.
+fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Vec<String> {
+    if !tty() || rows.is_empty() {
+        return preselected.to_vec();
+    }
+    let defaults: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, (n, _))| preselected.contains(n))
+        .map(|(i, _)| i)
+        .collect();
+    let labels: Vec<String> = rows.iter().map(|(_, l)| l.clone()).collect();
+    let picked = inquire::MultiSelect::new(msg, labels.clone())
+        .with_default(&defaults)
+        .with_page_size(30)
+        .prompt()
+        .unwrap_or_default();
+    rows.into_iter()
+        .filter(|(_, l)| picked.contains(l))
+        .map(|(n, _)| n)
+        .collect()
+}
+
+fn ask_dirty(name: &str) -> OnDirty {
+    if !tty() {
+        return OnDirty::Fetch;
+    }
+    let labels: Vec<&str> = OnDirty::ALL.iter().map(|o| o.label()).collect();
+    let picked = inquire::Select::new(
+        &format!("{name} has local changes. How to sync it (stored per repo)?"),
+        labels.clone(),
+    )
+    .prompt();
+    match picked {
+        Ok(l) => OnDirty::ALL[labels.iter().position(|x| *x == l).unwrap_or(0)],
+        Err(_) => OnDirty::Fetch,
+    }
+}
+
+fn init_url(
+    ws: &mut Workspace,
+    url: &str,
+    opts: &config::Opts,
+    filters: config::Filters,
+) -> Result<Vec<String>> {
+    let t = github::parse_url(url)?;
+    if let Some(repo) = &t.repo {
+        let path = github::repo_path(opts.structure(), &t.host, &t.owner, repo);
+        let g = ws.group_mut(&t.https_url(), Kind::Single);
+        if g.repos.iter().any(|r| r.name == *repo) {
+            return Ok(vec![]);
+        }
+        let mut r = Repo::new(repo, &t.https_url(), &path);
+        r.ssh_url = t.ssh_url();
+        g.repos.push(r);
+        return Ok(vec![repo.clone()]);
+    }
+    if !t.is_github() {
+        bail!(
+            "only github.com owners can be listed; give a repository URL for {}",
+            t.host
+        );
+    }
+    let token = github::token();
+    let (repos, is_org) = github::list_owner(&t.owner, token.as_deref(), filters)?;
+    let kind = if is_org {
+        Kind::GithubOrg
+    } else {
+        Kind::GithubUser
+    };
+    let structure = opts.structure().to_string();
+    let url = t.https_url();
+    let g = ws.group_mut(&url, kind);
+    g.filters = Some(filters);
+    let new = github::merge_listing(g, &repos, &structure, true);
+    ws.absorb_duplicates(&url);
+    Ok(new)
+}
+
+fn init_mine(
+    ws: &mut Workspace,
+    opts: &config::Opts,
+    filters: config::Filters,
+    yes: bool,
+) -> Result<Vec<String>> {
+    let token =
+        github::token().with_context(|| format!("--mine needs a token; {}", github::TOKEN_HINT))?;
+    let (me, orgs) = github::mine(&token)?;
+    let chosen = if yes || orgs.is_empty() {
+        orgs.clone()
+    } else {
+        pick(
+            "Which orgs to include?",
+            orgs.iter().map(|o| (o.clone(), o.clone())).collect(),
+            &orgs,
+        )
+    };
+    let structure = opts.structure().to_string();
+    let mut new = vec![];
+    let own = github::list_mine(&token, filters)?;
+    let g = ws.group_mut(&format!("https://github.com/{me}"), Kind::GithubMine);
+    g.filters = Some(filters);
+    new.extend(github::merge_listing(g, &own, &structure, true));
+    for o in chosen {
+        let (repos, _) = github::list_owner(&o, Some(&token), filters)?;
+        let g = ws.group_mut(&format!("https://github.com/{o}"), Kind::GithubOrg);
+        g.filters = Some(filters);
+        new.extend(github::merge_listing(g, &repos, &structure, true));
+    }
+    if !yes && !new.is_empty() {
+        let rows = ws
+            .repos()
+            .filter(|r| new.contains(&r.name))
+            .map(|r| {
+                (
+                    r.name.clone(),
+                    format!("{:<40} {}", r.name, r.description.short),
+                )
+            })
+            .collect();
+        let keep = pick("Which repos to sync?", rows, &new);
+        for r in ws.repos_mut() {
+            if new.contains(&r.name) {
+                r.sync = keep.contains(&r.name);
+            }
+        }
+    }
+    Ok(new)
+}
+
+fn init_dir(ws: &mut Workspace, dir: &Path, depth: usize) -> Result<Vec<String>> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut ents: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        ents.sort();
+        for p in ents {
+            if git::is_repo(&p) {
+                out.push(p);
+            } else if depth > 1 {
+                walk(&p, depth - 1, out);
+            }
+        }
+    }
+    let mut found = vec![];
+    walk(dir, depth.max(1), &mut found);
+    let root = ws.root().canonicalize().unwrap_or(ws.root());
+    let dir_abs = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    let group_url = dir_abs.to_string_lossy().to_string();
+    let mut new = vec![];
+    for p in found {
+        let Some(url) = git::remote_url(&p) else {
+            eprintln!("warning: {}: no origin remote, skipped", p.display());
+            continue;
+        };
+        let name = p.file_name().unwrap().to_string_lossy().to_string();
+        let rel = p
+            .strip_prefix(&root)
+            .map(|r| r.to_string_lossy().to_string())
+            .unwrap_or(p.to_string_lossy().to_string());
+        let st = git::status(&p).unwrap_or_default();
+        let g = ws.group_mut(&group_url, Kind::Dir);
+        if g.repos.iter().any(|r| r.path == rel) {
+            continue;
+        }
+        let mut r = Repo::new(&name, &url, &rel);
+        if let Ok(t) = github::parse_url(&url) {
+            r.url = t.https_url();
+            r.ssh_url = t.ssh_url();
+            if url.starts_with("git@") || url.starts_with("ssh://") {
+                r.auth = Some(Auth::Ssh);
+            }
+        }
+        r.update_hash = git::head(&p).ok();
+        r.updated_at = Some(code_sync::now());
+        r.state = if st.dirty() {
+            State::Dirty
+        } else {
+            State::UpToDate
+        };
+        new.push(name);
+        g.repos.push(r);
+    }
+    Ok(new)
+}
+
+/// Re-list every GitHub group. New repos: `sync=false` + picker (or `--yes`: `sync=true`).
+fn do_refresh(ws: &mut Workspace, opts: &config::Opts, yes: bool) -> Result<Vec<String>> {
+    let token = github::token();
+    let structure = opts.structure().to_string();
+    let mut new = vec![];
+    for gi in 0..ws.data.groups.len() {
+        let g = &ws.data.groups[gi];
+        if !g.kind.is_listed() {
+            continue;
+        }
+        let t = github::parse_url(&g.url)?;
+        let filters = g.filters.unwrap_or(opts.filters());
+        let repos = match g.kind {
+            Kind::GithubMine => github::list_mine(
+                token.as_deref().with_context(|| github::TOKEN_HINT)?,
+                filters,
+            )?,
+            _ => github::list_owner(&t.owner, token.as_deref(), filters)?.0,
+        };
+        new.extend(github::merge_listing(
+            &mut ws.data.groups[gi],
+            &repos,
+            &structure,
+            yes,
+        ));
+    }
+    if !yes && !new.is_empty() {
+        let rows = ws
+            .repos()
+            .filter(|r| new.contains(&r.name))
+            .map(|r| {
+                (
+                    r.name.clone(),
+                    format!("{:<40} {}", r.name, r.description.short),
+                )
+            })
+            .collect();
+        let keep = pick("New repos found. Which to sync?", rows, &[]);
+        for r in ws.repos_mut() {
+            if keep.contains(&r.name) {
+                r.sync = true;
+            }
+        }
+    }
+    Ok(new)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sync(
+    ws: Workspace,
+    global: &Global,
+    names: Vec<String>,
+    all: bool,
+    mode: SyncMode,
+    concurrency: Option<usize>,
+    dry_run: bool,
+    yes: bool,
+    quiet: bool,
+    json: bool,
+) -> Result<std::process::ExitCode> {
+    let mut opts = ws.opts(global);
+    if let Some(c) = concurrency {
+        opts.concurrency = Some(c);
+    }
+    let selected = sync::select(&ws, &names, all);
+    for n in &names {
+        if !selected.iter().any(|r| &r.name == n || &r.path == n) {
+            bail!("unknown repo {n:?}");
+        }
+    }
+    let plan = sync::plan(&ws, &selected, mode);
+    if dry_run {
+        for p in &plan {
+            println!("{:<6} {:<40} {}", p.action.name(), p.name, p.reason);
+        }
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let ro = sync::RunOpts::from_opts(&opts, mode);
+    let (tx, rx) = mpsc::channel();
+    let ws = Mutex::new(ws);
+    let ask: &(dyn Fn(&str) -> OnDirty + Sync) = if yes { &|_| OnDirty::Fetch } else { &ask_dirty };
+    let printer = std::thread::spawn(move || {
+        let mut failed = 0;
+        for ev in rx {
+            match ev {
+                sync::SyncEvent::Done {
+                    name,
+                    state,
+                    hash,
+                    msg,
+                    ..
+                } => {
+                    if state == State::Error {
+                        failed += 1;
+                    }
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg})
+                        );
+                    } else if !quiet || state == State::Error {
+                        println!(
+                            "{:<40} {:<12} {:<8} {}",
+                            name,
+                            state.name(),
+                            hash.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("-"),
+                            msg
+                        );
+                    }
+                }
+                sync::SyncEvent::Finished(r) if !quiet && !json => {
+                    println!(
+                        "{} repos: {} updated, {} cloned, {} skipped, {} failed, {} ms",
+                        r.total, r.updated, r.cloned, r.skipped, r.failed, r.duration_ms
+                    );
+                }
+                _ => {}
+            }
+        }
+        failed
+    });
+    sync::run(&ws, plan, &ro, &tx, ask)?;
+    drop(tx);
+    let failed = printer.join().unwrap_or(0);
+    Ok(if failed > 0 {
+        std::process::ExitCode::from(1)
+    } else {
+        std::process::ExitCode::SUCCESS
+    })
+}
+
+fn status(
+    ws: &Workspace,
+    names: &[String],
+    fetch: bool,
+    uncommitted: bool,
+    behind: bool,
+    json: bool,
+) -> Result<()> {
+    let mut rows = vec![];
+    for r in ws.repos() {
+        if !names.is_empty() && !names.contains(&r.name) {
+            continue;
+        }
+        let dir = ws.repo_dir(r);
+        let st = if git::is_repo(&dir) {
+            if fetch {
+                let _ = git::fetch(&dir);
+            }
+            git::status(&dir).ok()
+        } else {
+            None
+        };
+        if uncommitted && !st.as_ref().is_some_and(|s| s.dirty()) {
+            continue;
+        }
+        if behind && !st.as_ref().is_some_and(|s| s.behind > 0) {
+            continue;
+        }
+        rows.push((r, st));
+    }
+    if json {
+        let v: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": r.state.name(), "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "path": r.path, "git": st}))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    println!(
+        "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} description",
+        "", "name", "state", "branch", "+", "-", "changes", "updated_at", "hash"
+    );
+    for (r, st) in rows {
+        let (branch, ahead, behind, dirty) = match &st {
+            Some(s) => (s.branch.clone(), s.ahead, s.behind, s.dirty_label()),
+            None => ("-".into(), 0, 0, "-".into()),
+        };
+        println!(
+            "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} {}",
+            if r.sync { "[x]" } else { "[ ]" },
+            r.name,
+            r.state.name(),
+            branch,
+            ahead,
+            behind,
+            dirty,
+            r.updated_at.as_deref().unwrap_or("-"),
+            r.hash8(),
+            r.description.short
+        );
+    }
+    Ok(())
+}
+
+fn workspace_list(global: &Global, json: bool) -> Result<()> {
+    let rows: Vec<(PathBuf, Option<Workspace>)> = global
+        .workspaces
+        .iter()
+        .map(|w| {
+            (
+                w.clone(),
+                config::workspace_in(w).and_then(|f| Workspace::load(&f).ok()),
+            )
+        })
+        .collect();
+    if json {
+        let v: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(p, ws)| serde_json::json!({"root": p, "default": global.default_workspace.as_ref() == Some(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&v)?);
+        return Ok(());
+    }
+    if rows.is_empty() {
+        println!("no registered workspaces (use `code-sync init --global`)");
+    }
+    for (p, ws) in rows {
+        let mark = if global.default_workspace.as_ref() == Some(&p) {
+            "*"
+        } else {
+            " "
+        };
+        match ws {
+            Some(w) => println!(
+                "{mark} {:<50} {:>4} repos  last sync {}",
+                p.display(),
+                w.repo_count(),
+                w.data.last_synced.as_deref().unwrap_or("never")
+            ),
+            None => println!("{mark} {:<50} (marker file missing)", p.display()),
+        }
+    }
+    Ok(())
 }

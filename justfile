@@ -1,0 +1,97 @@
+# list available recipes
+default:
+    @just --list
+
+# debug build for this machine -> target/debug/{code-sync,csync}; extra flags go to cargo
+build *args:
+    cargo build {{args}}
+
+# lint, then optimised build for this machine -> target/release/{code-sync,csync}
+release *args:
+    just lint
+    just build --release {{args}}
+
+# format the code
+fmt:
+    cargo fmt
+
+# format check + clippy, warnings are errors
+lint:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+
+# integration tests: config, git (temp bare repo), github (fixtures), sync, tui reducer; no network
+test:
+    cargo test
+
+# everything CI runs
+check: lint test
+
+# print the dashboard, settings and detail popups as text (no terminal needed)
+snapshot:
+    cargo test --test render_snapshot -- --nocapture
+
+# run the tool from source: just run status
+run *args:
+    cargo run -q -- {{args}}
+
+# install code-sync and csync into ~/.cargo/bin, deps pinned to Cargo.lock; extra flags pass through
+install *args:
+    cargo install --path . --force --locked {{args}}
+
+# Static x86_64 builds: one file that runs on any x86_64 Linux, no glibc
+# version to match. Needs the musl target once:
+#   rustup target add x86_64-unknown-linux-musl
+static_target := "x86_64-unknown-linux-musl"
+
+# static x86_64 debug build -> target/x86_64-unknown-linux-musl/debug/code-sync; extra flags go to cargo
+build-static *args:
+    cargo build --target {{static_target}} {{args}}
+
+# lint, then static x86_64 release build, the files the install script and tarballs ship
+release-static *args:
+    just lint
+    just build-static --release {{args}}
+    @echo "-> target/{{static_target}}/release/{code-sync,csync}"
+
+# aarch64 builds via `cross` (Docker/Podman container with the aarch64 toolchain).
+# Needs `cargo install cross` and Docker running; the first run pulls the image. Also static musl.
+aarch64_target := "aarch64-unknown-linux-musl"
+
+# aarch64 debug build -> target/aarch64-unknown-linux-musl/debug/code-sync (not runnable here); extra flags go to cross
+build-aarch64 *args:
+    cross build --target {{aarch64_target}} {{args}}
+
+# lint, then aarch64 release build for the release tarball (not runnable here; see test-aarch64)
+release-aarch64 *args:
+    just lint
+    just build-aarch64 --release {{args}}
+    @echo "-> target/{{aarch64_target}}/release/{code-sync,csync}"
+
+# the test suite on aarch64, under QEMU
+test-aarch64:
+    cross test --target {{aarch64_target}}
+
+# end-to-end against a throwaway bare remote and an isolated HOME: init --dir, sync, dirty sync, status, history
+smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build -q
+    bin="$PWD/target/debug/code-sync"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config"
+    export GIT_AUTHOR_NAME=smoke GIT_AUTHOR_EMAIL=smoke@localhost GIT_COMMITTER_NAME=smoke GIT_COMMITTER_EMAIL=smoke@localhost
+    cd "$tmp"
+    git init -q --bare -b main remote.git
+    git clone -q remote.git upstream 2>/dev/null
+    (cd upstream && git checkout -q -b main && echo one > a.txt && git add . && git commit -qm one && git push -q -u origin main)
+    mkdir ws && git clone -q remote.git ws/clone 2>/dev/null
+    "$bin" init --dir ws --root ws --global --default --yes </dev/null
+    (cd upstream && echo two > b.txt && git add . && git commit -qm two && git push -q)
+    (cd ws && "$bin" sync)
+    echo dirty > ws/clone/a.txt
+    (cd ws && "$bin" sync </dev/null)
+    grep -q '"on_dirty": "fetch"' ws/code-sync.json
+    (cd ws && "$bin" sync -n --fetch-only && "$bin" status && "$bin" history)
+    echo "smoke ok"

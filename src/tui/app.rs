@@ -1,0 +1,746 @@
+//! TUI state and reducer. No terminal code here so tests can drive it:
+//! messages from the sync threads and key presses go in, state comes out.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+
+use crate::config::{self, Auth, Format, Global, OnDirty, Repo, State, SyncMode, Workspace};
+use crate::git::{self, Status};
+use crate::history::{self, Run};
+use crate::sync::{self, SyncEvent};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Dashboard,
+    Detail,
+    DirtyPrompt,
+    Progress,
+    History,
+    Workspaces,
+    Settings,
+}
+
+/// Everything that reaches the UI thread from workers.
+pub enum Msg {
+    Sync(SyncEvent),
+    /// A dirty repo with no `on_dirty`: the worker waits on `reply`.
+    Dirty {
+        path: String,
+        name: String,
+        reply: Sender<OnDirty>,
+    },
+    Status {
+        path: String,
+        status: Option<Status>,
+    },
+    Listed(Result<Vec<String>, String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Updated,
+    Failed,
+    Skipped,
+}
+
+#[derive(Debug, Clone)]
+pub struct LogLine {
+    pub name: String,
+    pub state: State,
+    pub old: Option<String>,
+    pub hash: Option<String>,
+    pub msg: String,
+}
+
+impl LogLine {
+    pub fn changed(&self) -> bool {
+        self.hash.is_some() && self.old.is_some() && self.hash != self.old
+    }
+    pub fn passes(&self, f: Filter) -> bool {
+        match f {
+            Filter::All => true,
+            Filter::Updated => self.changed(),
+            Filter::Failed => matches!(self.state, State::Error | State::Diverged),
+            Filter::Skipped => self.msg.starts_with("skipped"),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Progress {
+    pub running: bool,
+    pub total: usize,
+    pub active: Vec<String>,
+    pub lines: Vec<LogLine>,
+    pub filter: Filter,
+    pub summary: Option<Run>,
+    pub changelog: bool,
+    pub logs: HashMap<String, Vec<String>>,
+}
+
+pub const SETTINGS: [&str; 6] = [
+    "sync_mode",
+    "on_dirty",
+    "concurrency",
+    "auth",
+    "format",
+    "dry_run",
+];
+
+pub struct App {
+    pub ws: Arc<Mutex<Workspace>>,
+    pub global: Global,
+    pub screens: Vec<Screen>,
+    /// Visible repo paths after search, dashboard order.
+    pub rows: Vec<String>,
+    pub cursor: usize,
+    pub search: String,
+    pub searching: bool,
+    pub git: HashMap<String, Option<Status>>,
+    pub progress: Progress,
+    pub pending_dirty: Option<(String, String, Sender<OnDirty>)>,
+    pub history: Vec<Run>,
+    pub ws_cursor: usize,
+    pub settings_cursor: usize,
+    pub dry_run: bool,
+    pub status_msg: String,
+    pub listing: bool,
+    pub quit: bool,
+    pub tx: Sender<Msg>,
+    pub rx: Receiver<Msg>,
+}
+
+impl App {
+    pub fn new(ws: Workspace, global: Global) -> App {
+        let (tx, rx) = mpsc::channel();
+        let mut app = App {
+            ws: Arc::new(Mutex::new(ws)),
+            global,
+            screens: vec![Screen::Dashboard],
+            rows: vec![],
+            cursor: 0,
+            search: String::new(),
+            searching: false,
+            git: HashMap::new(),
+            progress: Progress::default(),
+            pending_dirty: None,
+            history: vec![],
+            ws_cursor: 0,
+            settings_cursor: 0,
+            dry_run: false,
+            status_msg: String::new(),
+            listing: false,
+            quit: false,
+            tx,
+            rx,
+        };
+        app.reload();
+        app
+    }
+
+    pub fn screen(&self) -> Screen {
+        *self.screens.last().unwrap_or(&Screen::Dashboard)
+    }
+    fn push(&mut self, s: Screen) {
+        self.screens.push(s);
+    }
+    fn pop(&mut self) {
+        if self.screens.len() > 1 {
+            self.screens.pop();
+        }
+    }
+
+    /// Rebuild rows from the workspace and the search string.
+    pub fn rebuild_rows(&mut self) {
+        let ws = self.ws.lock().unwrap();
+        let q = self.search.to_lowercase();
+        self.rows = ws
+            .data
+            .groups
+            .iter()
+            .flat_map(|g| g.repos.iter().map(move |r| (g, r)))
+            .filter(|(g, r)| {
+                q.is_empty()
+                    || r.name.to_lowercase().contains(&q)
+                    || g.url.to_lowercase().contains(&q)
+                    || r.description.short.to_lowercase().contains(&q)
+            })
+            .map(|(_, r)| r.path.clone())
+            .collect();
+        self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// Rows, history and git statuses after the workspace changed.
+    pub fn reload(&mut self) {
+        self.rebuild_rows();
+        self.history = history::read(&self.ws.lock().unwrap().history_file());
+        self.refresh_statuses();
+    }
+
+    /// `git status` for every repo on a background thread.
+    pub fn refresh_statuses(&mut self) {
+        let ws = self.ws.lock().unwrap();
+        let items: Vec<(String, std::path::PathBuf)> = ws
+            .repos()
+            .map(|r| (r.path.clone(), ws.repo_dir(r)))
+            .collect();
+        drop(ws);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            for (path, dir) in items {
+                let status = if git::is_repo(&dir) {
+                    git::status(&dir).ok()
+                } else {
+                    None
+                };
+                let _ = tx.send(Msg::Status { path, status });
+            }
+        });
+    }
+
+    pub fn current_path(&self) -> Option<&String> {
+        self.rows.get(self.cursor)
+    }
+    pub fn current_repo(&self) -> Option<Repo> {
+        let p = self.current_path()?;
+        self.ws
+            .lock()
+            .unwrap()
+            .repos()
+            .find(|r| &r.path == p)
+            .cloned()
+    }
+
+    fn edit_repo(&mut self, f: impl FnOnce(&mut Repo)) {
+        let Some(p) = self.current_path().cloned() else {
+            return;
+        };
+        let mut ws = self.ws.lock().unwrap();
+        if let Some(r) = ws.find_repo_mut(&p) {
+            f(r);
+        }
+        if let Err(e) = ws.save() {
+            self.status_msg = format!("save failed: {e}");
+        }
+    }
+
+    fn set_all(&mut self, on: bool) {
+        let rows = self.rows.clone();
+        let mut ws = self.ws.lock().unwrap();
+        for r in ws.repos_mut() {
+            if rows.contains(&r.path) {
+                r.sync = on;
+            }
+        }
+        let _ = ws.save();
+    }
+
+    // ---- sync -----------------------------------------------------------------
+
+    pub fn start_sync(&mut self, all: bool, mode: Option<SyncMode>) {
+        if self.progress.running {
+            self.status_msg = "a sync is already running".into();
+            return;
+        }
+        let ws = self.ws.lock().unwrap();
+        let opts = ws.opts(&self.global);
+        let mode = mode.unwrap_or(opts.sync_mode());
+        let selected: Vec<Repo> = sync::select(&ws, &[], all).into_iter().cloned().collect();
+        let snapshot = ws.clone();
+        drop(ws);
+        if selected.is_empty() {
+            self.status_msg = "nothing selected: toggle repos with space".into();
+            return;
+        }
+        self.progress = Progress {
+            running: true,
+            total: selected.len(),
+            ..Progress::default()
+        };
+        self.push(Screen::Progress);
+        let ro = sync::RunOpts::from_opts(&opts, mode);
+        let ws = Arc::clone(&self.ws);
+        let tx = self.tx.clone();
+        let dry = self.dry_run;
+        std::thread::spawn(move || {
+            let refs: Vec<&Repo> = selected.iter().collect();
+            let plan = sync::plan(&snapshot, &refs, mode);
+            if dry {
+                for p in &plan {
+                    let _ = tx.send(Msg::Sync(SyncEvent::Done {
+                        name: p.name.clone(),
+                        state: State::New,
+                        old_hash: None,
+                        hash: None,
+                        msg: format!("dry run: {} ({})", p.action.name(), p.reason),
+                    }));
+                }
+                let _ = tx.send(Msg::Sync(SyncEvent::Finished(Run {
+                    total: plan.len(),
+                    ..Run::default()
+                })));
+                return;
+            }
+            let ask_tx = tx.clone();
+            let paths: HashMap<String, String> = plan
+                .iter()
+                .map(|p| (p.name.clone(), p.path.clone()))
+                .collect();
+            let ask = move |name: &str| -> OnDirty {
+                let (rtx, rrx) = mpsc::channel();
+                let _ = ask_tx.send(Msg::Dirty {
+                    path: paths.get(name).cloned().unwrap_or_default(),
+                    name: name.into(),
+                    reply: rtx,
+                });
+                rrx.recv().unwrap_or(OnDirty::Fetch)
+            };
+            let (stx, srx) = mpsc::channel();
+            let fwd = tx.clone();
+            let forwarder = std::thread::spawn(move || {
+                for ev in srx {
+                    let _ = fwd.send(Msg::Sync(ev));
+                }
+            });
+            if let Err(e) = sync::run(&ws, plan, &ro, &stx, &ask) {
+                let _ = tx.send(Msg::Sync(SyncEvent::Done {
+                    name: "sync".into(),
+                    state: State::Error,
+                    old_hash: None,
+                    hash: None,
+                    msg: e.to_string(),
+                }));
+                let _ = tx.send(Msg::Sync(SyncEvent::Finished(Run::default())));
+            }
+            drop(stx);
+            let _ = forwarder.join();
+        });
+    }
+
+    /// Re-list every GitHub group on a background thread (`t`).
+    pub fn start_listing(&mut self) {
+        if self.listing {
+            return;
+        }
+        self.listing = true;
+        let ws = Arc::clone(&self.ws);
+        let opts = ws.lock().unwrap().opts(&self.global);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let r = (|| -> Result<Vec<String>> {
+                let groups = ws.lock().unwrap().data.groups.clone();
+                let token = crate::github::token();
+                let mut new = vec![];
+                for mut g in groups.into_iter().filter(|g| g.kind.is_listed()) {
+                    let t = crate::github::parse_url(&g.url)?;
+                    let filters = g.filters.unwrap_or(opts.filters());
+                    let repos = match g.kind {
+                        config::Kind::GithubMine => crate::github::list_mine(
+                            token
+                                .as_deref()
+                                .ok_or_else(|| anyhow::anyhow!(crate::github::TOKEN_HINT))?,
+                            filters,
+                        )?,
+                        _ => crate::github::list_owner(&t.owner, token.as_deref(), filters)?.0,
+                    };
+                    new.extend(crate::github::merge_listing(
+                        &mut g,
+                        &repos,
+                        opts.structure(),
+                        false,
+                    ));
+                    let mut w = ws.lock().unwrap();
+                    if let Some(slot) = w.data.groups.iter_mut().find(|x| x.url == g.url) {
+                        *slot = g;
+                    }
+                    w.save()?;
+                }
+                Ok(new)
+            })();
+            let _ = tx.send(Msg::Listed(r.map_err(|e| e.to_string())));
+        });
+    }
+
+    // ---- reducer: messages ----------------------------------------------------
+
+    pub fn handle(&mut self, msg: Msg) {
+        match msg {
+            Msg::Sync(SyncEvent::Started(name)) => self.progress.active.push(name),
+            Msg::Sync(SyncEvent::Done {
+                name,
+                state,
+                old_hash,
+                hash,
+                msg,
+            }) => {
+                self.progress.active.retain(|n| n != &name);
+                self.progress.lines.push(LogLine {
+                    name,
+                    state,
+                    old: old_hash,
+                    hash,
+                    msg,
+                });
+            }
+            Msg::Sync(SyncEvent::Finished(run)) => {
+                self.progress.running = false;
+                self.progress.active.clear();
+                self.progress.summary = Some(run);
+                self.history = history::read(&self.ws.lock().unwrap().history_file());
+                self.refresh_statuses();
+            }
+            Msg::Dirty { path, name, reply } => {
+                self.pending_dirty = Some((path, name, reply));
+                if self.screen() != Screen::DirtyPrompt {
+                    self.push(Screen::DirtyPrompt);
+                }
+            }
+            Msg::Status { path, status } => {
+                self.git.insert(path, status);
+            }
+            Msg::Listed(r) => {
+                self.listing = false;
+                match r {
+                    Ok(new) if new.is_empty() => {
+                        self.status_msg = "listing refreshed: no new repos".into()
+                    }
+                    Ok(new) => {
+                        self.status_msg =
+                            format!("{} new repos (unchecked): {}", new.len(), new.join(", "))
+                    }
+                    Err(e) => self.status_msg = format!("listing failed: {e}"),
+                }
+                self.rebuild_rows();
+            }
+        }
+    }
+
+    pub fn answer_dirty(&mut self, d: OnDirty) {
+        if let Some((_, _, reply)) = self.pending_dirty.take() {
+            let _ = reply.send(d);
+        }
+        if self.screen() == Screen::DirtyPrompt {
+            self.pop();
+        }
+    }
+
+    // ---- reducer: keys --------------------------------------------------------
+
+    /// One key press. `ch` is the printable char, `code` the named key.
+    pub fn key(&mut self, k: Key) {
+        self.status_msg.clear();
+        if self.searching {
+            match k {
+                Key::Esc => {
+                    self.search.clear();
+                    self.searching = false;
+                }
+                Key::Enter => self.searching = false,
+                Key::Backspace => {
+                    self.search.pop();
+                }
+                Key::Char(c) => self.search.push(c),
+                _ => {}
+            }
+            self.rebuild_rows();
+            return;
+        }
+        if k == Key::Char('q') && self.screen() != Screen::DirtyPrompt {
+            self.quit = true;
+            return;
+        }
+        match self.screen() {
+            Screen::Dashboard => self.key_dashboard(k),
+            Screen::Detail => match k {
+                Key::Esc | Key::Enter => self.pop(),
+                Key::Char('d') => self.edit_repo(|r| {
+                    r.on_dirty = Some(match r.on_dirty {
+                        None | Some(OnDirty::Skip) => OnDirty::Fetch,
+                        Some(OnDirty::Fetch) => OnDirty::Stash,
+                        Some(OnDirty::Stash) => OnDirty::Skip,
+                    })
+                }),
+                Key::Char('u') => self.edit_repo(|r| {
+                    r.auth = Some(if r.auth == Some(Auth::Ssh) {
+                        Auth::Https
+                    } else {
+                        Auth::Ssh
+                    })
+                }),
+                Key::Char('o') => {
+                    if let Some(r) = self.current_repo() {
+                        let dir = self.ws.lock().unwrap().repo_dir(&r);
+                        open_path(&dir);
+                    }
+                }
+                _ => {}
+            },
+            Screen::DirtyPrompt => match k {
+                Key::Char('f') | Key::Enter => self.answer_dirty(OnDirty::Fetch),
+                Key::Char('s') => self.answer_dirty(OnDirty::Stash),
+                Key::Char('k') | Key::Esc => self.answer_dirty(OnDirty::Skip),
+                _ => {}
+            },
+            Screen::Progress => match k {
+                Key::Esc | Key::Char('p') => {
+                    if self.progress.changelog {
+                        self.progress.changelog = false;
+                    } else {
+                        self.pop();
+                    }
+                }
+                Key::Char('a') => self.progress.filter = Filter::All,
+                Key::Char('u') => self.progress.filter = Filter::Updated,
+                Key::Char('x') => self.progress.filter = Filter::Failed,
+                Key::Char('k') => self.progress.filter = Filter::Skipped,
+                Key::Char('c') => {
+                    self.progress.changelog = !self.progress.changelog;
+                    if self.progress.changelog {
+                        self.load_changelog();
+                    }
+                }
+                Key::Char('s') => self.start_sync(false, None),
+                _ => {}
+            },
+            Screen::History | Screen::Workspaces | Screen::Settings => self.key_list(k),
+        }
+    }
+
+    fn key_dashboard(&mut self, k: Key) {
+        match k {
+            Key::Up => self.cursor = self.cursor.saturating_sub(1),
+            Key::Down => self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1)),
+            Key::Char(' ') => self.edit_repo(|r| r.sync = !r.sync),
+            Key::Char('a') => self.set_all(true),
+            Key::Char('n') => self.set_all(false),
+            Key::Char('/') => self.searching = true,
+            Key::Enter => {
+                if self.current_path().is_some() {
+                    self.push(Screen::Detail)
+                }
+            }
+            Key::Char('s') => self.start_sync(false, None),
+            Key::Char('S') => self.start_sync(true, None),
+            Key::Char('f') => self.start_sync(false, Some(SyncMode::Fetch)),
+            Key::Char('t') => self.start_listing(),
+            Key::Char('p') => {
+                if !self.progress.lines.is_empty() || self.progress.running {
+                    self.push(Screen::Progress)
+                }
+            }
+            Key::Char('h') => self.push(Screen::History),
+            Key::Char('w') => self.push(Screen::Workspaces),
+            Key::Char('e') => self.push(Screen::Settings),
+            Key::Esc => {
+                self.search.clear();
+                self.rebuild_rows();
+            }
+            _ => {}
+        }
+    }
+
+    fn key_list(&mut self, k: Key) {
+        let screen = self.screen();
+        match (screen, k) {
+            (_, Key::Esc) => self.pop(),
+            (Screen::Workspaces, Key::Up) => self.ws_cursor = self.ws_cursor.saturating_sub(1),
+            (Screen::Workspaces, Key::Down) => {
+                self.ws_cursor =
+                    (self.ws_cursor + 1).min(self.global.workspaces.len().saturating_sub(1))
+            }
+            (Screen::Workspaces, Key::Enter) => self.switch_workspace(),
+            (Screen::Workspaces, Key::Char('d')) => {
+                if let Some(p) = self.global.workspaces.get(self.ws_cursor).cloned() {
+                    self.global.default_workspace = Some(p);
+                    self.status_msg = match config::save_global(&self.global) {
+                        Ok(()) => "default workspace saved".into(),
+                        Err(e) => format!("save failed: {e}"),
+                    };
+                }
+            }
+            (Screen::Settings, Key::Up) => {
+                self.settings_cursor = self.settings_cursor.saturating_sub(1)
+            }
+            (Screen::Settings, Key::Down) => {
+                self.settings_cursor = (self.settings_cursor + 1).min(SETTINGS.len() - 1)
+            }
+            (Screen::Settings, Key::Enter | Key::Right | Key::Char(' ')) => self.cycle_setting(1),
+            (Screen::Settings, Key::Left) => self.cycle_setting(-1),
+            _ => {}
+        }
+    }
+
+    fn switch_workspace(&mut self) {
+        if self.progress.running {
+            self.status_msg = "wait for the sync to finish".into();
+            return;
+        }
+        let Some(dir) = self.global.workspaces.get(self.ws_cursor).cloned() else {
+            return;
+        };
+        match config::workspace_in(&dir).map(|f| Workspace::load(&f)) {
+            Some(Ok(ws)) => {
+                *self.ws.lock().unwrap() = ws;
+                self.git.clear();
+                self.progress = Progress::default();
+                self.cursor = 0;
+                self.reload();
+                self.screens = vec![Screen::Dashboard];
+            }
+            Some(Err(e)) => self.status_msg = format!("{e}"),
+            None => self.status_msg = format!("{}: no code-sync.json or .toml", dir.display()),
+        }
+    }
+
+    /// Current value of each setting, as shown.
+    pub fn setting_value(&self, i: usize) -> String {
+        let ws = self.ws.lock().unwrap();
+        let o = ws.opts(&self.global);
+        match SETTINGS[i] {
+            "sync_mode" => format!("{:?}", o.sync_mode()).to_lowercase(),
+            "on_dirty" => o.on_dirty().name().into(),
+            "concurrency" => o.concurrency().to_string(),
+            "auth" => format!("{:?}", o.auth()).to_lowercase(),
+            "format" => ws.format().ext().into(),
+            _ => {
+                if self.dry_run {
+                    "on".into()
+                } else {
+                    "off".into()
+                }
+            }
+        }
+    }
+
+    fn cycle_setting(&mut self, dir: i32) {
+        if self.progress.running {
+            self.status_msg = "wait for the sync to finish".into();
+            return;
+        }
+        let mut ws = self.ws.lock().unwrap();
+        let o = ws.opts(&self.global);
+        match SETTINGS[self.settings_cursor] {
+            "sync_mode" => {
+                ws.data.opts.sync_mode = Some(if o.sync_mode() == SyncMode::Pull {
+                    SyncMode::Fetch
+                } else {
+                    SyncMode::Pull
+                })
+            }
+            "on_dirty" => {
+                let i = OnDirty::ALL
+                    .iter()
+                    .position(|x| *x == o.on_dirty())
+                    .unwrap_or(0) as i32;
+                ws.data.opts.on_dirty = Some(OnDirty::ALL[(i + dir).rem_euclid(3) as usize]);
+            }
+            "concurrency" => {
+                ws.data.opts.concurrency =
+                    Some((o.concurrency() as i32 + dir).clamp(1, 32) as usize)
+            }
+            "auth" => {
+                ws.data.opts.auth = Some(if o.auth() == Auth::Https {
+                    Auth::Ssh
+                } else {
+                    Auth::Https
+                })
+            }
+            "format" => {
+                let new = if ws.format() == Format::Json {
+                    Format::Toml
+                } else {
+                    Format::Json
+                };
+                let old = ws.file.clone();
+                ws.file = old.with_extension(new.ext());
+                match ws.save() {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&old);
+                    }
+                    Err(e) => {
+                        ws.file = old;
+                        self.status_msg = format!("format switch failed: {e}");
+                    }
+                }
+                return;
+            }
+            _ => {
+                drop(ws);
+                self.dry_run = !self.dry_run;
+                return;
+            }
+        }
+        if let Err(e) = ws.save() {
+            self.status_msg = format!("save failed: {e}");
+        }
+    }
+
+    fn load_changelog(&mut self) {
+        let ws = self.ws.lock().unwrap();
+        for l in &self.progress.lines {
+            if l.changed()
+                && !self.progress.logs.contains_key(&l.name)
+                && let Some(r) = ws.repos().find(|r| r.name == l.name)
+            {
+                let log = git::log_range(
+                    &ws.repo_dir(r),
+                    l.old.as_deref().unwrap(),
+                    l.hash.as_deref().unwrap(),
+                );
+                self.progress.logs.insert(l.name.clone(), log);
+            }
+        }
+    }
+
+    pub fn footer(&self) -> &'static str {
+        match self.screen() {
+            Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
+            Screen::Dashboard => {
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  t relist  p progress  h history  w workspaces  e settings  q quit"
+            }
+            Screen::Detail => "d on_dirty  u auth  o open folder  esc back",
+            Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",
+            Screen::Progress => {
+                "a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back  q quit"
+            }
+            Screen::History => "esc back  q quit",
+            Screen::Workspaces => "enter switch  d set default  esc back",
+            Screen::Settings => "up/down pick  enter/right next  left previous  esc back",
+        }
+    }
+}
+
+/// Terminal-independent key, so tests need no crossterm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Esc,
+    Backspace,
+    Other,
+}
+
+fn open_path(dir: &Path) {
+    let cmd = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(cmd)
+        .arg(dir)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}

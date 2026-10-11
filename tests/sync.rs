@@ -1,0 +1,162 @@
+mod common;
+use code_sync::config::*;
+use code_sync::sync::*;
+use common::*;
+use std::sync::{Mutex, mpsc};
+
+fn ws_with(root: &std::path::Path, bare: &std::path::Path) -> Workspace {
+    let mut ws = Workspace::create(root, Format::Json);
+    let g = ws.group_mut("local", Kind::Dir);
+    g.repos
+        .push(Repo::new("repo", bare.to_str().unwrap(), "repo"));
+    ws.save().unwrap();
+    ws
+}
+
+fn run_all(
+    ws: Workspace,
+    mode: SyncMode,
+    ask: OnDirty,
+) -> (Workspace, Vec<SyncEvent>, code_sync::history::Run) {
+    let sel = select(&ws, &[], false);
+    let plan = plan(&ws, &sel, mode);
+    let o = RunOpts {
+        mode,
+        concurrency: 2,
+        clone: CloneOpts::default(),
+        default_auth: Auth::Https,
+    };
+    let (tx, rx) = mpsc::channel();
+    let m = Mutex::new(ws);
+    let r = run(&m, plan, &o, &tx, &move |_| ask).unwrap();
+    drop(tx);
+    (m.into_inner().unwrap(), rx.iter().collect(), r)
+}
+
+fn repo(ws: &Workspace) -> &Repo {
+    ws.repos().next().unwrap()
+}
+
+#[test]
+fn missing_clones_then_ff_then_dirty_fetch_keeps_branch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, up) = remote(tmp.path());
+    let root = tmp.path().join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let ws = ws_with(&root, &bare);
+
+    // 1. not on disk -> clone
+    let sel = select(&ws, &[], false);
+    let p = plan(&ws, &sel, SyncMode::Pull);
+    assert_eq!(
+        (p[0].action.clone(), p[0].reason.as_str()),
+        (Action::Clone, "new")
+    );
+    let (ws, ev, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::UpToDate);
+    assert_eq!(
+        repo(&ws).update_hash.as_deref(),
+        Some(git(&up, &["rev-parse", "HEAD"]).as_str())
+    );
+    assert_eq!(run.cloned, 1);
+    assert!(matches!(ev.last(), Some(SyncEvent::Finished(_))));
+    assert!(ws.data.last_synced.is_some());
+    assert_eq!(code_sync::history::read(&ws.history_file()).len(), 1);
+    // saved to disk
+    let on_disk = Workspace::load(&ws.file).unwrap();
+    assert_eq!(repo(&on_disk).state, State::UpToDate);
+
+    // 2. upstream moves, clean clone -> pull ff
+    let new = commit(&up, "b.txt", "two");
+    git(&up, &["push", "-q"]);
+    let (ws, _, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).update_hash.as_deref(), Some(new.as_str()));
+    assert_eq!(run.updated, 1);
+
+    // 3. fetch mode: upstream moves, branch stays, state needs-update
+    let newer = commit(&up, "c.txt", "three");
+    git(&up, &["push", "-q"]);
+    let (ws, _, _) = run_all(ws, SyncMode::Fetch, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::NeedsUpdate);
+    assert_eq!(
+        repo(&ws).update_hash.as_deref(),
+        Some(new.as_str()),
+        "branch not moved"
+    );
+    assert_eq!(
+        code_sync::git::upstream_head(&ws.repo_dir(repo(&ws))).unwrap(),
+        newer
+    );
+
+    // 4. dirty + undecided -> ask -> fetch: branch untouched, answer stored
+    let dir = ws.repo_dir(repo(&ws));
+    std::fs::write(dir.join("a.txt"), "local edit").unwrap();
+    let sel = select(&ws, &[], false);
+    let p = plan(&ws, &sel, SyncMode::Pull);
+    assert_eq!(p[0].action, Action::AskDirty);
+    assert!(p[0].dirty);
+    let (ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).on_dirty, Some(OnDirty::Fetch));
+    assert_eq!(repo(&ws).state, State::NeedsUpdate);
+    assert_eq!(repo(&ws).update_hash.as_deref(), Some(new.as_str()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "local edit"
+    );
+
+    // 5. stash: pulls and restores the edit
+    let mut ws = ws;
+    ws.find_repo_mut("repo").unwrap().on_dirty = Some(OnDirty::Stash);
+    let sel = select(&ws, &[], false);
+    assert_eq!(plan(&ws, &sel, SyncMode::Pull)[0].action, Action::Stash);
+    let (ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::UpToDate);
+    assert_eq!(repo(&ws).update_hash.as_deref(), Some(newer.as_str()));
+    assert_eq!(
+        std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+        "local edit"
+    );
+
+    // 6. skip: nothing touched
+    let mut ws = ws;
+    ws.find_repo_mut("repo").unwrap().on_dirty = Some(OnDirty::Skip);
+    let before = repo(&ws).updated_at.clone();
+    let (ws, _, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::Dirty);
+    assert_eq!(repo(&ws).updated_at, before);
+    assert_eq!(run.skipped, 1);
+
+    // 7. diverged: local commit vs remote commit, ff refused
+    git(&dir, &["stash", "-q"]);
+    commit(&dir, "mine.txt", "x");
+    commit(&up, "d.txt", "four");
+    git(&up, &["push", "-q"]);
+    let (ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::Diverged);
+
+    // 8. sync=false excluded unless --all or named
+    let mut ws = ws;
+    ws.find_repo_mut("repo").unwrap().sync = false;
+    assert!(select(&ws, &[], false).is_empty());
+    assert_eq!(select(&ws, &[], true).len(), 1);
+    assert_eq!(select(&ws, &["repo".into()], false).len(), 1);
+}
+
+#[test]
+fn clone_failure_is_error_state_not_abort() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut ws = Workspace::create(&root, Format::Json);
+    let g = ws.group_mut("local", Kind::Dir);
+    g.repos.push(Repo::new(
+        "bad",
+        tmp.path().join("does-not-exist.git").to_str().unwrap(),
+        "bad",
+    ));
+    ws.save().unwrap();
+    let (ws, _, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::Error);
+    assert!(repo(&ws).error.is_some());
+    assert_eq!(run.failed, 1);
+}

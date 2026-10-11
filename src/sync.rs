@@ -1,0 +1,366 @@
+//! Plan then act: decide per repo (clone / pull / fetch / stash / skip), then run
+//! the plan on N threads. Never prints: progress goes out as `SyncEvent`s.
+
+use anyhow::Result;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use crate::config::{Auth, CloneOpts, OnDirty, Opts, Repo, State, SyncMode, Workspace};
+use crate::git;
+use crate::history::Run;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Clone,
+    Pull,
+    Fetch,
+    Stash,
+    /// Dirty and `on_dirty` not decided yet: ask, store, then act.
+    AskDirty,
+    Skip,
+}
+
+impl Action {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Action::Clone => "clone",
+            Action::Pull => "pull",
+            Action::Fetch => "fetch",
+            Action::Stash => "stash",
+            Action::AskDirty => "ask",
+            Action::Skip => "skip",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub name: String,
+    /// Unique key inside the workspace.
+    pub path: String,
+    pub action: Action,
+    pub reason: String,
+    pub dirty: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunOpts {
+    pub mode: SyncMode,
+    pub concurrency: usize,
+    pub clone: CloneOpts,
+    pub default_auth: Auth,
+}
+
+impl RunOpts {
+    pub fn from_opts(o: &Opts, mode: SyncMode) -> RunOpts {
+        RunOpts {
+            mode,
+            concurrency: o.concurrency(),
+            clone: o.clone_opts(),
+            default_auth: o.auth(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum SyncEvent {
+    Started(String),
+    Done {
+        name: String,
+        state: State,
+        old_hash: Option<String>,
+        hash: Option<String>,
+        msg: String,
+    },
+    Finished(Run),
+}
+
+/// Which repos a `sync` invocation covers.
+pub fn select<'a>(ws: &'a Workspace, names: &[String], all: bool) -> Vec<&'a Repo> {
+    ws.repos()
+        .filter(|r| {
+            if names.is_empty() {
+                all || r.sync
+            } else {
+                names.iter().any(|n| n == &r.name || n == &r.path)
+            }
+        })
+        .collect()
+}
+
+pub fn plan(ws: &Workspace, repos: &[&Repo], mode: SyncMode) -> Vec<Planned> {
+    repos
+        .iter()
+        .map(|r| {
+            let dir = ws.repo_dir(r);
+            if !git::is_repo(&dir) {
+                let reason = if r.update_hash.is_some() {
+                    "missing"
+                } else {
+                    "new"
+                };
+                return Planned {
+                    name: r.name.clone(),
+                    path: r.path.clone(),
+                    action: Action::Clone,
+                    reason: reason.into(),
+                    dirty: false,
+                };
+            }
+            let dirty = git::status(&dir).map(|s| s.dirty()).unwrap_or(false);
+            let (action, reason) = match (dirty, r.on_dirty, mode) {
+                (false, _, SyncMode::Pull) => (Action::Pull, "clean"),
+                (false, _, SyncMode::Fetch) => (Action::Fetch, "fetch mode"),
+                (true, None, _) => (Action::AskDirty, "dirty, on_dirty undecided"),
+                (true, Some(OnDirty::Fetch), _) => (Action::Fetch, "dirty, fetch only"),
+                (true, Some(OnDirty::Stash), _) => (Action::Stash, "dirty, stash"),
+                (true, Some(OnDirty::Skip), _) => (Action::Skip, "dirty, skip"),
+            };
+            Planned {
+                name: r.name.clone(),
+                path: r.path.clone(),
+                action,
+                reason: reason.into(),
+                dirty,
+            }
+        })
+        .collect()
+}
+
+struct Outcome {
+    state: State,
+    hash: Option<String>,
+    msg: String,
+    error: Option<String>,
+    touched: bool,
+}
+
+fn outcome(state: State, hash: Option<String>, msg: &str) -> Outcome {
+    Outcome {
+        state,
+        hash,
+        msg: msg.into(),
+        error: None,
+        touched: true,
+    }
+}
+
+fn failed(e: anyhow::Error) -> Outcome {
+    let m = e.to_string();
+    Outcome {
+        state: State::Error,
+        hash: None,
+        msg: m.clone(),
+        error: Some(m),
+        touched: true,
+    }
+}
+
+fn clone_url(r: &Repo, default_auth: Auth) -> String {
+    match (r.auth.unwrap_or(default_auth), &r.ssh_url) {
+        (Auth::Ssh, Some(s)) => s.clone(),
+        _ => r.url.clone(),
+    }
+}
+
+fn pull(dir: &Path, old: Option<&str>) -> Outcome {
+    if let Err(e) = git::fetch(dir) {
+        return failed(e);
+    }
+    match git::pull_ff(dir) {
+        Ok(git::Pull::Ok) => match git::head(dir) {
+            Ok(h) => {
+                let msg = if Some(h.as_str()) == old {
+                    "up to date"
+                } else {
+                    "updated"
+                };
+                outcome(State::UpToDate, Some(h), msg)
+            }
+            Err(e) => failed(e),
+        },
+        Ok(git::Pull::Diverged) => outcome(
+            State::Diverged,
+            git::head(dir).ok(),
+            "diverged: local and upstream both moved",
+        ),
+        Err(e) => failed(e),
+    }
+}
+
+fn fetch_only(dir: &Path, dirty: bool) -> Outcome {
+    if let Err(e) = git::fetch(dir) {
+        return failed(e);
+    }
+    let head = match git::head(dir) {
+        Ok(h) => h,
+        Err(e) => return failed(e),
+    };
+    let up = git::upstream_head(dir);
+    match (up.as_deref() != Some(head.as_str()) && up.is_some(), dirty) {
+        (true, _) => outcome(
+            State::NeedsUpdate,
+            Some(head),
+            "fetched; upstream ahead, branch untouched",
+        ),
+        (false, true) => outcome(
+            State::Dirty,
+            Some(head),
+            "fetched; local changes, nothing to pull",
+        ),
+        (false, false) => outcome(State::UpToDate, Some(head), "up to date"),
+    }
+}
+
+fn stash_pull(dir: &Path, old: Option<&str>) -> Outcome {
+    if let Err(e) = git::stash_push(dir) {
+        return failed(e);
+    }
+    let mut out = pull(dir, old);
+    if let Err(e) = git::stash_pop(dir) {
+        let m = format!("stash pop failed, stash kept: {e}");
+        out = Outcome {
+            state: State::Error,
+            hash: out.hash,
+            msg: m.clone(),
+            error: Some(m),
+            touched: true,
+        };
+    } else if out.state == State::UpToDate {
+        out.msg += ", stash restored";
+    }
+    out
+}
+
+fn execute(
+    p: &Planned,
+    r: &Repo,
+    dir: &Path,
+    o: &RunOpts,
+    ask: &(dyn Fn(&str) -> OnDirty + Sync),
+) -> (Outcome, Option<OnDirty>) {
+    let old = r.update_hash.as_deref();
+    let mut decided = None;
+    let action = match p.action {
+        Action::AskDirty => {
+            let d = ask(&r.name);
+            decided = Some(d);
+            match d {
+                OnDirty::Fetch => Action::Fetch,
+                OnDirty::Stash => Action::Stash,
+                OnDirty::Skip => Action::Skip,
+            }
+        }
+        ref a => a.clone(),
+    };
+    let out = match action {
+        Action::Clone => match git::clone(
+            &clone_url(r, o.default_auth),
+            dir,
+            o.clone.depth,
+            o.clone.submodules,
+        ) {
+            Ok(()) => outcome(State::UpToDate, git::head(dir).ok(), "cloned"),
+            Err(e) => failed(e),
+        },
+        Action::Pull => pull(dir, old),
+        Action::Fetch => fetch_only(dir, p.dirty),
+        Action::Stash => stash_pull(dir, old),
+        Action::Skip => Outcome {
+            state: State::Dirty,
+            hash: None,
+            msg: "skipped: local changes".into(),
+            error: None,
+            touched: false,
+        },
+        Action::AskDirty => unreachable!(),
+    };
+    (out, decided)
+}
+
+/// Run the plan with `o.concurrency` threads. The workspace file is saved after every
+/// repo so Ctrl-C keeps progress. `ask` answers the dirty question for repos planned
+/// `AskDirty` (CLI: inquire prompt; TUI: popup round trip).
+pub fn run(
+    ws: &Mutex<Workspace>,
+    plan: Vec<Planned>,
+    o: &RunOpts,
+    tx: &Sender<SyncEvent>,
+    ask: &(dyn Fn(&str) -> OnDirty + Sync),
+) -> Result<Run> {
+    let started = Instant::now();
+    let started_at = crate::now();
+    let total = plan.len();
+    let queue = Mutex::new(VecDeque::from(plan));
+    let counts = Mutex::new(Run {
+        started_at: started_at.clone(),
+        total,
+        ..Run::default()
+    });
+    let workers = o.concurrency.min(total.max(1));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let Some(p) = queue.lock().unwrap().pop_front() else {
+                        break;
+                    };
+                    let (repo, dir) = {
+                        let w = ws.lock().unwrap();
+                        let Some(r) = w.repos().find(|r| r.path == p.path) else {
+                            continue;
+                        };
+                        (r.clone(), w.repo_dir(r))
+                    };
+                    let _ = tx.send(SyncEvent::Started(p.name.clone()));
+                    let (out, decided) = execute(&p, &repo, &dir, o, ask);
+                    let mut w = ws.lock().unwrap();
+                    if let Some(r) = w.find_repo_mut(&p.path) {
+                        if let Some(d) = decided {
+                            r.on_dirty = Some(d);
+                        }
+                        r.state = out.state;
+                        r.error = out.error.clone();
+                        if out.touched {
+                            r.updated_at = Some(crate::now());
+                            if out.hash.is_some() {
+                                r.update_hash = out.hash.clone();
+                            }
+                        }
+                    }
+                    let _ = w.save();
+                    drop(w);
+                    let mut c = counts.lock().unwrap();
+                    match (&p.action, out.state) {
+                        (_, State::Error) => c.failed += 1,
+                        (Action::Clone, _) => c.cloned += 1,
+                        (Action::Skip, _) | (Action::AskDirty, State::Dirty) if !out.touched => {
+                            c.skipped += 1
+                        }
+                        _ if out.hash.is_some() && out.hash != repo.update_hash => c.updated += 1,
+                        _ => {}
+                    }
+                    drop(c);
+                    let _ = tx.send(SyncEvent::Done {
+                        name: p.name.clone(),
+                        state: out.state,
+                        old_hash: repo.update_hash.clone(),
+                        hash: out.hash.clone(),
+                        msg: out.msg.clone(),
+                    });
+                }
+            });
+        }
+    });
+    let mut run = counts.into_inner().unwrap();
+    run.duration_ms = started.elapsed().as_millis() as u64;
+    let mut w = ws.lock().unwrap();
+    w.data.last_synced = Some(crate::now());
+    w.save()?;
+    crate::history::append(&w.history_file(), run.clone())?;
+    let _ = tx.send(SyncEvent::Finished(run.clone()));
+    Ok(run)
+}

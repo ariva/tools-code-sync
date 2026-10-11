@@ -1,6 +1,32 @@
 [package]
-name = "tools-keep-code-sync"
-version = "0.1.0"
+name = "tool-code-sync"
+version = "1.0.0"
 edition = "2024"
+description = "Keep a set of git repositories cloned and up to date"
+license = "MIT"
+repository = "https://github.com/ariva/tools-code-sync"
+default-run = "code-sync"
+
+# `code-sync` is src/main.rs; `csync` is src/bin/csync.rs, which includes it.
+
+[lib]
+name = "code_sync"
+path = "src/lib.rs"
+
+[[bin]]
+name = "code-sync"
+path = "src/main.rs"
 
 [dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+inquire = "0.9"
+jiff = "0.2"
+ratatui = "0.30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+ureq = { version = "3", features = ["json"] }
+
+[dev-dependencies]
+tempfile = "3"
