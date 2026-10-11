@@ -74,6 +74,22 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Add repos to the workspace: repo URL, owner URL, or local path
+    Add {
+        /// https/git@/ssh URLs, or paths (one clone, or a folder of clones)
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// Folder depth to scan for a path
+        #[arg(long, default_value_t = 1)]
+        depth: usize,
+        #[arg(long)]
+        include_archived: bool,
+        #[arg(long)]
+        include_forks: bool,
+        /// No prompts: clone new repos now
+        #[arg(short, long)]
+        yes: bool,
+    },
     /// Clone missing repos and update the rest
     Sync {
         /// Repo names (default: every repo with sync=true)
@@ -221,8 +237,8 @@ fn real_main() -> Result<std::process::ExitCode> {
             } else if let Some(d) = dir {
                 init_dir(&mut ws, &cwd.join(d), depth)?
             } else {
-                let url = url.context("give a URL, --mine or --dir")?;
-                init_url(&mut ws, &url, &opts, filters)?
+                let url = url.context("give a URL, a path, --mine or --dir")?;
+                add_target(&mut ws, &url, &opts, filters, depth, &cwd)?
             };
             ws.save()?;
             if reg {
@@ -236,38 +252,35 @@ fn real_main() -> Result<std::process::ExitCode> {
                 config::save_global(&global)?;
             }
             if !cli.quiet {
-                println!(
-                    "{}: {} repos ({} new)",
-                    ws.file.display(),
-                    ws.repo_count(),
-                    new.len()
-                );
+                report_count(&ws, new.len());
                 println!(
                     "tip: add code-sync.history.json to .gitignore (sync run log, rewritten every run)"
                 );
             }
-            let to_clone: Vec<&Repo> = ws
-                .repos()
-                .filter(|r| r.sync && !git::is_repo(&ws.repo_dir(r)))
-                .collect();
-            if !to_clone.is_empty()
-                && (yes || confirm(&format!("Clone {} repos now?", to_clone.len()), true))
-            {
-                let names: Vec<String> = to_clone.iter().map(|r| r.path.clone()).collect();
-                return run_sync(
-                    ws,
-                    &global,
-                    names,
-                    false,
-                    opts.sync_mode(),
-                    None,
-                    false,
-                    true,
-                    cli.quiet,
-                    cli.json,
-                );
+            offer_clone(ws, &global, yes, cli.quiet, cli.json)
+        }
+        Some(Cmd::Add {
+            targets,
+            depth,
+            include_archived,
+            include_forks,
+            yes,
+        }) => {
+            let mut ws = open(&global)?;
+            let opts = ws.opts(&global);
+            let filters = config::Filters {
+                include_archived,
+                include_forks,
+            };
+            let mut new = vec![];
+            for t in &targets {
+                new.extend(add_target(&mut ws, t, &opts, filters, depth, &cwd)?);
             }
-            Ok(ok)
+            ws.save()?;
+            if !cli.quiet {
+                report_count(&ws, new.len());
+            }
+            offer_clone(ws, &global, yes, cli.quiet, cli.json)
         }
         Some(Cmd::Sync {
             names,
@@ -451,6 +464,56 @@ fn ask_dirty(name: &str) -> OnDirty {
     }
 }
 
+/// A local path (clone or folder of clones) or a GitHub URL (repo or owner).
+fn add_target(
+    ws: &mut Workspace,
+    target: &str,
+    opts: &config::Opts,
+    filters: config::Filters,
+    depth: usize,
+    cwd: &Path,
+) -> Result<Vec<String>> {
+    let p = cwd.join(target);
+    if p.is_dir() {
+        init_dir(ws, &p, depth)
+    } else {
+        init_url(ws, target, opts, filters).with_context(|| format!("{target:?}: not a directory"))
+    }
+}
+
+fn report_count(ws: &Workspace, new: usize) {
+    println!(
+        "{}: {} repos ({} new)",
+        ws.file.display(),
+        ws.repo_count(),
+        new
+    );
+}
+
+/// Clone whatever is missing (asks unless `yes`).
+fn offer_clone(
+    ws: Workspace,
+    global: &Global,
+    yes: bool,
+    quiet: bool,
+    json: bool,
+) -> Result<std::process::ExitCode> {
+    let to_clone: Vec<&Repo> = ws
+        .repos()
+        .filter(|r| r.sync && !git::is_repo(&ws.repo_dir(r)))
+        .collect();
+    if to_clone.is_empty()
+        || !(yes || confirm(&format!("Clone {} repos now?", to_clone.len()), true))
+    {
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    let names: Vec<String> = to_clone.iter().map(|r| r.path.clone()).collect();
+    let mode = ws.opts(global).sync_mode();
+    run_sync(
+        ws, global, names, false, mode, None, false, true, quiet, json,
+    )
+}
+
 fn init_url(
     ws: &mut Workspace,
     url: &str,
@@ -466,6 +529,9 @@ fn init_url(
         }
         let mut r = Repo::new(repo, &t.https_url(), &path);
         r.ssh_url = t.ssh_url();
+        if url.starts_with("git@") || url.starts_with("ssh://") {
+            r.auth = Some(Auth::Ssh);
+        }
         g.repos.push(r);
         return Ok(vec![repo.clone()]);
     }
@@ -562,9 +628,15 @@ fn init_dir(ws: &mut Workspace, dir: &Path, depth: usize) -> Result<Vec<String>>
         }
     }
     let mut found = vec![];
-    walk(dir, depth.max(1), &mut found);
     let root = ws.root().canonicalize().unwrap_or(ws.root());
-    let dir_abs = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    let mut dir_abs = dir.canonicalize().unwrap_or(dir.to_path_buf());
+    if git::is_repo(&dir_abs) {
+        // `--dir <repo>`: import that one clone; group by its parent folder
+        found.push(dir_abs.clone());
+        dir_abs = dir_abs.parent().map(Path::to_path_buf).unwrap_or(dir_abs);
+    } else {
+        walk(dir, depth.max(1), &mut found);
+    }
     let group_url = dir_abs.to_string_lossy().to_string();
     let mut new = vec![];
     for p in found {

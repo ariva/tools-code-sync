@@ -39,6 +39,9 @@ Other entry points:
 code-sync init https://github.com/octocat/Hello-World   # one repo
 code-sync init --mine                                   # your repos and orgs (token needed, picker for orgs)
 code-sync init --dir ~/old-clones --depth 2             # import existing clones (origin remote required)
+code-sync init ../tools-foo                             # import one existing clone (--dir works too)
+code-sync add git@github.com:ariva/tools-psm.git        # later: add a repo, an owner, or a local path
+code-sync add ../tools-bar ~/old-clones --depth 2       # to the workspace found from cwd (-w / -C to pick one)
 ```
 
 ## Commands
@@ -48,7 +51,9 @@ code-sync                                     dashboard (TUI) in the current wor
 code-sync init <url> [--global [--default]] [--root DIR] [--auth https|ssh]
                      [--format json|toml] [--include-archived] [--include-forks] [-y]
 code-sync init --mine [...]                   own repos + orgs via token
-code-sync init --dir <folder> [--depth N]     import existing clones
+code-sync init --dir <folder> [--depth N]     import existing clones (folder of clones, or one clone)
+code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [-y]
+                                              add to the current workspace; same targets as init
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-n] [-c N] [--refresh] [-y]
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [-y]                        re-list GitHub groups: new repos, gone repos
@@ -66,7 +71,12 @@ commands), `-q`, `--json`.
   fields; a single repo later covered by its owner's listing is folded into
   that group. Archived repos and forks are listed only with the flags.
   Without `-y` on a terminal it asks before cloning; non-interactive runs
-  clone.
+  clone. `git@` / `ssh://` URLs set `auth: ssh` for that repo. A local path
+  is imported like `--dir`.
+- `add <url|path>...`: the same targets, into an existing workspace (found
+  via `-C`, `-w`, walking up from cwd, or the default workspace). It writes
+  nothing else; no workspace found is an error. A clone outside the
+  workspace root is stored with an absolute path.
 - `sync`: default covers repos with `sync: true`; names or paths select
   explicitly; `--all` includes switched-off repos. `-n` prints the plan
   (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason). The

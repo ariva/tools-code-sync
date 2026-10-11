@@ -14,7 +14,7 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone), `repo_path()` from `structure` |
 | `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run` |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
-| `src/main.rs` | clap commands; `init` variants (url / `--mine` / `--dir`), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/main.rs` | clap commands; `init` variants (url or path / `--mine` / `--dir`), `add` (same url-or-path targets into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
