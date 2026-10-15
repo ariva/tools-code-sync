@@ -1,0 +1,184 @@
+# Usage scenarios
+
+Worked examples, one per situation. Every command accepts `--dry` before
+it (plan only, no questions), `-y` (no questions, defaults taken), and the
+workspace selectors `-w NAME` / `-C FILE`. Layout used below:
+
+```
+~/code/lab/                            workspace "lab" (its root)
+├─ alpha/  beta/  gamma/  delta/
+└─ example-corp/delta-data/ ...
+~/code/vendor/                         another folder; a workspace in some scenarios
+```
+
+## Set up and fill a workspace
+
+```bash
+cd ~/code/lab
+code-sync init                                    # settings.toml once + workspaces/lab.toml, default
+code-sync add https://github.com/example-corp             # lists the owner, asks, clones (plain repos only)
+code-sync add https://github.com/example-corp --include-forks --include-archived
+                                                  # forks -> example-corp/forks/, archived -> example-corp/archived/
+code-sync add git@github.com:example-corp/tool.git     # one repo, ssh for that repo
+code-sync add ../old-clone                        # an existing clone, kept where it is
+code-sync add https://github.com/o/r --structure tools/r   # one repo, exact folder
+```
+
+`init` on a second folder named `lab` gets `lab-2.toml`;
+`--name` picks a name. `init --local` keeps `code-sync.toml` in the folder.
+
+## Daily
+
+```bash
+code-sync                       # dashboard: space toggles sync, s/S sync, P push, e settings, w workspaces
+code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
+code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
+code-sync sync alpha            # one repo, by name or path
+code-sync status                # no network; --fetch first, --uncommitted, --behind
+code-sync push                  # repos ahead of upstream, plain push, asks first
+code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
+code-sync history               # last runs
+```
+
+A dirty repo met for the first time asks: `f` fetch only (default), `s`
+stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
+
+## Move repos
+
+### 1. Group inside the same workspace
+
+```
+$ code-sync move alpha beta gamma delta delta-data --into vendor
+move   alpha                alpha -> vendor/alpha
+move   beta                 beta -> vendor/beta
+move   gamma                gamma -> vendor/gamma
+move   delta                delta -> vendor/delta
+move   delta-data           example-corp/delta-data -> vendor/delta-data
+Move 5 repos? [Y/n] y
+5 repos moved, 0 skipped
+```
+
+Folders now under `lab/vendor/`; `path` updated, everything else on
+the entry (sync flag, `on_dirty`, hash) unchanged.
+
+### 2. Exact path for one repo
+
+```
+$ code-sync move delta-data --to vendor/data
+move   delta-data           example-corp/delta-data -> vendor/data
+```
+
+### 3. Into another workspace, explicit
+
+Start in `~/code/lab` (workspace "lab", or pass `-w lab` from anywhere):
+`alpha` and `beta` are its repos at `lab/alpha` and `lab/beta`. The
+destination `~/code/vendor` is workspace "vendor"
+(`code-sync init --root ../vendor`, once).
+
+```
+$ code-sync move alpha beta --into from-lab --into-workspace vendor
+move   alpha                alpha -> vendor:from-lab/alpha
+move   beta                 beta -> vendor:from-lab/beta
+Move 2 repos into workspace "vendor"? [Y/n] y
+2 repos moved, 0 skipped
+```
+
+Folders at `~/code/vendor/from-lab/alpha` and `.../beta`. The entries
+leave `lab.toml` (the group gets `removed = ["alpha", "beta"]`, so
+`refresh` keeps them out) and appear in `vendor.toml`; `code-sync -w
+vendor status` lists them. `--into .` puts them straight under the vendor
+root.
+
+### 4. Relative path climbs out, a workspace owns that folder
+
+```
+$ code-sync move alpha --into ../vendor
+/home/me/code/vendor is inside workspace "vendor" (/home/me/code/vendor)
+Move the repos into workspace "vendor"? [Y/n] y
+move   alpha                alpha -> vendor:alpha
+Move 1 repos into workspace "vendor"? [Y/n] y
+1 repos moved, 0 skipped
+```
+
+Answer `n` to the first question and you get
+`Keep them in this workspace, outside its folder? [y/N]`: `n` does
+nothing, `y` moves the folder and stores an absolute `path` in lab.
+
+### 5. Relative path climbs out, nobody owns that folder
+
+```
+$ code-sync move alpha --into ../scratch
+warning: /home/me/code/scratch is outside this workspace's folder (/home/me/code/lab); the code will no longer live under it
+Proceed anyway? [y/N] n
+```
+
+`-y` proceeds; `path = "/home/me/code/scratch/alpha"`. To adopt it
+later: `code-sync init --root ../scratch`, then
+`code-sync move alpha --into . --into-workspace scratch`.
+
+### 6. Dry run, any form
+
+```
+$ code-sync --dry move alpha beta --into ../vendor
+/home/me/code/vendor is inside workspace "vendor" (...)
+move   alpha                alpha -> vendor:alpha
+move   beta                 beta -> vendor:beta
+```
+
+No questions, nothing touched.
+
+### 7. Skips, nothing forced
+
+```
+$ code-sync move alpha omega --into vendor
+skip   alpha                already at vendor/alpha
+skip   omega                target exists: vendor/omega
+```
+
+Exit code 1, nothing moved.
+
+### 8. Errors, before anything moves
+
+```
+$ code-sync move nope --into vendor
+error: unknown repo "nope"
+$ code-sync move a b --to x
+error: --to takes exactly one repo; use --into DIR for several
+$ code-sync move a --into x --into-workspace lab
+error: "lab" is the current workspace
+$ code-sync move a --into x --into-workspace nope
+error: workspace "nope" not registered; see `code-sync workspace list`
+```
+
+Always: one `rename` call per folder (uncommitted changes travel, same
+filesystem only), repos not cloned yet change entry only, non-interactive
+runs take the default shown in brackets.
+
+## Remove repos
+
+```
+$ code-sync --dry remove --forks --group https://github.com/example-corp --delete
+delete fork-one                        example-corp/forks/fork-one
+delete fork-two                        example-corp/forks/fork-two
+skip   fork-three                      local changes ~2
+...
+$ code-sync remove --forks --group https://github.com/example-corp --delete
+Remove 9 repos from the workspace (8 folders deleted)? [y/N] y
+9 repos removed, 8 folders deleted, 1 skipped
+```
+
+Without `--delete` only the entries go. Dirty or ahead folders are skipped
+whole. `--forks` / `--archived` also turn the group's `include_*` off, and
+every removed name is remembered, so `refresh` does not bring them back.
+
+```
+$ code-sync remove old-tool                     # one repo by name, folder stays
+$ code-sync refresh --removed                    # offer remembered repos again in the picker
+```
+
+## After an install or upgrade
+
+```bash
+just install            # cargo install + code-sync update
+code-sync update        # files to the current schema, completions for $SHELL (both binaries)
+```

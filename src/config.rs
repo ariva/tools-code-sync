@@ -664,3 +664,19 @@ pub fn resolve(
     }
     bail!("no workspace here: run `code-sync init` (or `init --local`), or give `-w <workspace>`")
 }
+
+/// Lexical `.`/`..` folding on an absolute path (the target of a move may not exist yet,
+/// so `canonicalize` is not an option).
+pub fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    out
+}

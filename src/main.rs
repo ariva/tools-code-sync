@@ -33,7 +33,7 @@ struct Cli {
     /// Machine-readable output
     #[arg(long, global = true)]
     json: bool,
-    /// Show what sync / push / add / remove / refresh would do, change nothing
+    /// Show what sync / push / add / move / remove / refresh would do, change nothing
     #[arg(long, global = true)]
     dry: bool,
     #[command(subcommand)]
@@ -82,6 +82,29 @@ enum Cmd {
         #[arg(long, value_name = "PATTERN")]
         structure: Option<String>,
         /// No prompts: clone new repos now
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Move repos to another folder: `--into DIR` keeps each folder name, `--to PATH` is exact (one repo)
+    Move {
+        /// Repo names or current paths
+        #[arg(required = true)]
+        names: Vec<String>,
+        /// Folder (relative to the workspace root, or absolute) that gets DIR/<folder name> per repo
+        #[arg(
+            long,
+            value_name = "DIR",
+            conflicts_with = "to",
+            required_unless_present = "to"
+        )]
+        into: Option<String>,
+        /// Exact new path for one repo
+        #[arg(long, value_name = "PATH")]
+        to: Option<String>,
+        /// Move the repos into another registered workspace (--into / --to are then relative to its root)
+        #[arg(long, value_name = "NAME|PATH")]
+        into_workspace: Option<String>,
+        /// No confirmation
         #[arg(short, long)]
         yes: bool,
     },
@@ -381,6 +404,121 @@ fn real_main() -> Result<std::process::ExitCode> {
                 report_count(&ws, new.len());
             }
             offer_clone(ws, &global, yes, cli.quiet, cli.json)
+        }
+        Some(Cmd::Move {
+            names,
+            into,
+            to,
+            into_workspace,
+            yes,
+        }) => {
+            let mut ws = open(&global)?;
+            if to.is_some() && names.len() != 1 {
+                bail!("--to takes exactly one repo; use --into DIR for several");
+            }
+            let selected: Vec<&Repo> = names
+                .iter()
+                .map(|n| {
+                    ws.repos()
+                        .find(|r| &r.name == n || &r.path == n)
+                        .with_context(|| format!("unknown repo {n:?}"))
+                })
+                .collect::<Result<_>>()?;
+            let load_ws = |n: &str| -> Result<Workspace> {
+                let f = config::resolve(&global, None, Some(n), &cwd)?;
+                if f == ws.file {
+                    bail!("{n:?} is the current workspace");
+                }
+                Workspace::load(&f)
+            };
+            let mut dst = into_workspace.as_deref().map(load_ws).transpose()?;
+            if dst.is_none() {
+                // target outside this workspace's root: another workspace's folder, or nowhere
+                let root = config::normalize(&std::path::absolute(ws.root())?);
+                let target =
+                    config::normalize(&root.join(to.as_deref().or(into.as_deref()).unwrap_or(".")));
+                if !target.starts_with(&root) {
+                    let owner = global.workspaces.iter().find_map(|w| {
+                        let f = config::registry_file(w)?;
+                        let o = Workspace::load(&f).ok()?;
+                        let oroot = config::normalize(&std::path::absolute(o.root()).ok()?);
+                        (f != ws.file && target.starts_with(&oroot))
+                            .then_some((config::registry_name(w), o))
+                    });
+                    match owner {
+                        Some((name, o)) => {
+                            println!(
+                                "{} is inside workspace {name:?} ({})",
+                                target.display(),
+                                o.root().display()
+                            );
+                            if yes
+                                || cli.dry
+                                || confirm(
+                                    &format!("Move the repos into workspace {name:?}?"),
+                                    true,
+                                )
+                            {
+                                dst = Some(o);
+                            } else if !confirm(
+                                "Keep them in this workspace, outside its folder?",
+                                false,
+                            ) {
+                                return Ok(ok);
+                            }
+                        }
+                        None => {
+                            println!(
+                                "warning: {} is outside this workspace's folder ({}); the code will no longer live under it",
+                                target.display(),
+                                root.display()
+                            );
+                            if !yes && !cli.dry && !confirm("Proceed anyway?", false) {
+                                return Ok(ok);
+                            }
+                        }
+                    }
+                }
+            }
+            let dst_root = dst.as_ref().map(|d| d.root()).unwrap_or_else(|| ws.root());
+            let plan = sync::move_plan(&ws, &dst_root, &selected, into.as_deref(), to.as_deref());
+            let tag = dst
+                .as_ref()
+                .map(|d| format!("{}:", config::registry_name(&d.file)))
+                .unwrap_or_default();
+            for p in &plan {
+                match &p.skip {
+                    Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
+                    None => println!("{:<6} {:<40} {} -> {tag}{}", "move", p.name, p.from, p.to),
+                }
+            }
+            let todo = plan.iter().filter(|p| p.skip.is_none()).count();
+            if cli.dry || todo == 0 {
+                return Ok(if plan.len() > todo {
+                    std::process::ExitCode::from(1)
+                } else {
+                    ok
+                });
+            }
+            let q = match &dst {
+                Some(d) => format!(
+                    "Move {todo} repos into workspace {:?}?",
+                    config::registry_name(&d.file)
+                ),
+                None => format!("Move {todo} repos?"),
+            };
+            if !yes && !confirm(&q, true) {
+                return Ok(ok);
+            }
+            let moved = sync::move_repos(&mut ws, dst.as_mut(), &plan)?;
+            if !cli.quiet {
+                println!("{moved} repos moved, {} skipped", plan.len() - todo);
+            }
+            Ok(if plan.len() > todo {
+                std::process::ExitCode::from(1)
+            } else {
+                ok
+            })
         }
         Some(Cmd::Remove {
             names,

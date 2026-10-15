@@ -243,3 +243,84 @@ fn remove_drops_entries_and_deletes_only_clean_clones() {
     assert_eq!(back.repo_count(), 0);
     assert_eq!(back.data.groups[0].removed, vec!["repo"]);
 }
+
+#[test]
+fn move_renames_folder_and_updates_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, _up) = remote(tmp.path());
+    let root = tmp.path().join("ws");
+    let ws = ws_with(&root, &bare);
+    let (mut ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    // added after the sync, so it is in the file but not on disk
+    ws.group_mut("local", Kind::Dir).repos.push(Repo::new(
+        "later",
+        &bare.to_string_lossy(),
+        "x/later",
+    ));
+    std::fs::write(root.join("repo/dirty.txt"), "keep me").unwrap();
+
+    let sel: Vec<&Repo> = ws.repos().collect();
+    let p = move_plan(&ws, &root, &sel, Some("adobe/"), None);
+    assert_eq!(
+        (p[0].to.as_str(), p[1].to.as_str()),
+        ("adobe/repo", "adobe/later")
+    );
+    assert_eq!(move_repos(&mut ws, None, &p).unwrap(), 2);
+    assert!(
+        root.join("adobe/repo/dirty.txt").is_file(),
+        "dirty tree moved intact"
+    );
+    assert!(!root.join("repo").exists());
+    assert!(!root.join("adobe/later").exists(), "not cloned: entry only");
+    let back = Workspace::load(&ws.file).unwrap();
+    let paths: Vec<&str> = back.repos().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, vec!["adobe/repo", "adobe/later"]);
+
+    // exact target, and the skips
+    let sel: Vec<&Repo> = back.repos().collect();
+    let p = move_plan(&back, &root, &sel[..1], None, Some("exact/here"));
+    assert_eq!(p[0].to, "exact/here");
+    std::fs::create_dir_all(root.join("taken/repo")).unwrap();
+    let p = move_plan(&back, &root, &sel, Some("taken"), None);
+    assert_eq!(p[0].skip.as_deref(), Some("target exists: taken/repo"));
+    let p = move_plan(&back, &root, &sel, Some("adobe"), None);
+    assert_eq!(p[0].skip.as_deref(), Some("already at adobe/repo"));
+    // outside the root: stored absolute
+    let p = move_plan(&back, &root, &sel[..1], Some("../elsewhere"), None);
+    assert_eq!(p[0].to, tmp.path().join("elsewhere/repo").to_string_lossy());
+}
+
+#[test]
+fn move_into_another_workspace_carries_the_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, _up) = remote(tmp.path());
+    let root = tmp.path().join("ws");
+    let ws = ws_with(&root, &bare);
+    let (mut ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    ws.repos_mut().next().unwrap().on_dirty = Some(OnDirty::Stash);
+    let other_root = tmp.path().join("other");
+    std::fs::create_dir_all(&other_root).unwrap();
+    let mut other = Workspace::create(&other_root, Format::Toml);
+    other.save().unwrap();
+
+    let sel: Vec<&Repo> = ws.repos().collect();
+    let p = move_plan(&ws, &other_root, &sel, Some("tools"), None);
+    assert_eq!(
+        (p[0].to.as_str(), p[0].skip.as_deref()),
+        ("tools/repo", None)
+    );
+    assert_eq!(move_repos(&mut ws, Some(&mut other), &p).unwrap(), 1);
+    assert!(other_root.join("tools/repo/.git").exists());
+    assert!(!root.join("repo").exists());
+    let src = Workspace::load(&ws.file).unwrap();
+    assert_eq!(src.repo_count(), 0);
+    assert_eq!(src.data.groups[0].removed, vec!["repo"]);
+    let dst = Workspace::load(&other.file).unwrap();
+    let r = dst.repos().next().unwrap();
+    assert_eq!(
+        (r.path.as_str(), r.on_dirty),
+        ("tools/repo", Some(OnDirty::Stash))
+    );
+    assert_eq!(dst.data.groups[0].kind, Kind::Single);
+    assert_eq!(dst.data.groups[0].url, r.url);
+}

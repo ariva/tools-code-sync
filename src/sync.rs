@@ -522,3 +522,113 @@ pub fn remove(ws: &mut Workspace, plan: &[RemovePlanned]) -> Result<(usize, usiz
     ws.save()?;
     Ok((gone.len(), deleted))
 }
+
+/// One repo in a move plan.
+#[derive(Debug, Clone)]
+pub struct MovePlanned {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub skip: Option<String>,
+}
+
+/// New path per repo: `to` for one repo, else `into/<folder name>`. `dst_root` is the root
+/// the new paths are relative to (another workspace's when moving across); a target outside
+/// it is stored absolute. Skips: already there, target exists.
+pub fn move_plan(
+    ws: &Workspace,
+    dst_root: &Path,
+    repos: &[&Repo],
+    into: Option<&str>,
+    to: Option<&str>,
+) -> Vec<MovePlanned> {
+    let dst_root =
+        crate::config::normalize(&std::path::absolute(dst_root).unwrap_or(dst_root.into()));
+    let same_ws =
+        dst_root == crate::config::normalize(&std::path::absolute(ws.root()).unwrap_or(ws.root()));
+    repos
+        .iter()
+        .map(|r| {
+            let folder = Path::new(&r.path)
+                .file_name()
+                .map(|f| f.to_string_lossy().to_string())
+                .unwrap_or_else(|| r.name.clone());
+            let to = match (to, into) {
+                (Some(t), _) => t.to_string(),
+                (None, Some(d)) => format!("{}/{folder}", d.trim_end_matches('/')),
+                (None, None) => r.path.clone(),
+            };
+            let abs = crate::config::normalize(&dst_root.join(&to));
+            let to = match abs.strip_prefix(&dst_root) {
+                Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().to_string(),
+                _ => abs.to_string_lossy().to_string(),
+            };
+            let mut p = MovePlanned {
+                name: r.name.clone(),
+                from: r.path.clone(),
+                to,
+                skip: None,
+            };
+            if same_ws && p.to == p.from {
+                p.skip = Some(format!("already at {}", p.to));
+            } else if abs.exists() {
+                p.skip = Some(format!("target exists: {}", p.to));
+            }
+            p
+        })
+        .collect()
+}
+
+/// Apply a move plan: rename the folder when it is on disk (`fs::rename`, so nothing inside is
+/// touched; `ponytail:` same filesystem only, no copy+delete), then update the entry's `path`,
+/// or with `dst` move the entry into that workspace (under a `single` group with the repo url,
+/// the source group remembering the name in `removed`). Saves after each repo. Returns the count.
+pub fn move_repos(
+    ws: &mut Workspace,
+    mut dst: Option<&mut Workspace>,
+    plan: &[MovePlanned],
+) -> Result<usize> {
+    let root = ws.root();
+    let dst_root = dst
+        .as_ref()
+        .map(|d| d.root())
+        .unwrap_or_else(|| root.clone());
+    let mut moved = 0;
+    for p in plan.iter().filter(|p| p.skip.is_none()) {
+        let (from, to) = (root.join(&p.from), dst_root.join(&p.to));
+        if from.exists() {
+            if let Some(d) = to.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::rename(&from, &to)
+                .with_context(|| format!("move {} -> {}", from.display(), to.display()))?;
+        }
+        match dst.as_deref_mut() {
+            None => {
+                for r in ws.repos_mut().filter(|r| r.path == p.from) {
+                    r.path = p.to.clone();
+                }
+            }
+            Some(dst) => {
+                for g in &mut ws.data.groups {
+                    if let Some(i) = g.repos.iter().position(|r| r.path == p.from) {
+                        let mut r = g.repos.remove(i);
+                        if !g.removed.contains(&r.name) {
+                            g.removed.push(r.name.clone());
+                        }
+                        r.path = p.to.clone();
+                        let url = r.url.clone();
+                        dst.group_mut(&url, Kind::Single).repos.push(r);
+                    }
+                }
+                ws.data
+                    .groups
+                    .retain(|g| g.kind != Kind::Single || !g.repos.is_empty());
+                dst.save()?;
+            }
+        }
+        ws.save()?;
+        moved += 1;
+    }
+    Ok(moved)
+}

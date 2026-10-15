@@ -17,6 +17,8 @@ its upstream.
 
 `csync` is the same program under a shorter name.
 
+Worked examples in `docs/USAGE.md`, common questions in `docs/FAQ.md`.
+
 ## Install
 
 ```bash
@@ -42,14 +44,14 @@ yourself: `code-sync completions bash|zsh|fish` prints the script.
 ```bash
 cd ~/src
 code-sync init                                   # global settings + a workspace for ~/src, made the default
-code-sync add https://github.com/ariva           # every repo of an owner (offers to clone)
-code-sync add git@github.com:ariva/tools-psm.git # one repo, over ssh
-code-sync add ../old-clone                       # an existing clone (or a folder of clones, --depth N)
-code-sync remove --forks --group https://github.com/ariva --delete   # drop the forks again, folders too
-code-sync                                        # dashboard
-code-sync sync                                   # later: get the latest code
-code-sync status                                 # no network: branch, ahead/behind, changes
-code-sync --dry sync                             # the plan only; --dry works for push, add, remove, refresh too
+code-sync add https://github.com/example-corp            # every repo of an owner (offers to clone)
+code-sync add git@github.com:example-corp/widgets.git     # one repo, over ssh
+code-sync add ../old-clone                                # an existing clone (or a folder of clones, --depth N)
+code-sync remove --forks --group https://github.com/example-corp --delete   # drop the forks again, folders too
+code-sync                                                 # dashboard
+code-sync sync                                            # later: get the latest code
+code-sync status                                          # no network: branch, ahead/behind, changes
+code-sync --dry sync                                      # the plan only; --dry works for push, add, move, remove, refresh too
 ```
 
 `init` writes `~/.config/code-sync/settings.toml` (once) and
@@ -66,6 +68,7 @@ code-sync                                     dashboard (TUI) in the current wor
 code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
+code-sync move <NAME|PATH>... --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
@@ -83,8 +86,8 @@ Global flags on every command: `-C/--config FILE` (use this workspace file),
 commands), `-q`, `--json`, `--dry`.
 
 `--dry` goes before the command and changes nothing: `sync` prints its plan
-(`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason), `push` and
-`remove` theirs, `add` lists the repos it would record (`add NAME PATH`,
+(`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason), `push`,
+`move` and `remove` theirs, `add` lists the repos it would record (`add NAME PATH`,
 listing or folder scan still runs, no clone), `refresh` lists `new` / `gone`
 without touching the file or asking. Without a command it opens the
 dashboard with its dry-run setting on. Other commands ignore it.
@@ -109,6 +112,25 @@ dashboard with its dry-run setting on. Other commands ignore it.
   repo (`add https://github.com/o/r --structure tools/r`). Known repos are
   never moved. Without `-y` on a terminal it asks before cloning;
   non-interactive runs clone.
+- `move`: `--into DIR` puts every named repo at `DIR/<its folder name>`
+  (`move alpha delta-data --into vendor` gives `vendor/alpha`,
+  `vendor/delta-data`); `--to PATH` is the exact new path for one repo.
+  Paths are relative to the workspace root unless absolute. The folder is
+  renamed in place (uncommitted changes travel with it, same filesystem
+  only), the entry's `path` is updated, sync flag / `on_dirty` / hash stay.
+  Skipped: already there, target exists. Not cloned yet: entry only. Asks
+  unless `-y`; `--dry` shows `move NAME OLD -> NEW`. Exit code 1 when
+  anything was skipped.
+  `--into-workspace NAME|PATH` (a registered workspace) moves the repos into
+  that workspace: `--into` / `--to` are then relative to its root, the entry
+  leaves this file (its name goes on the group's `removed` list) and lands in
+  the other one under a `single` group with the repo url; sync flag,
+  `on_dirty` and hash travel. A target that climbs out of this workspace's
+  folder (`--into ../vendor`) is caught: if another registered workspace
+  owns that folder you are asked to move into it, otherwise you are warned
+  that the code leaves the workspace folder and asked to proceed (`-y`
+  proceeds; stored as an absolute path). New workspace first:
+  `code-sync init --root ../vendor`, then move.
 - `remove`: names/paths, or `--forks` / `--archived` / `--gone` (combinable;
   `--group URL` limits to one owner). Drops the entries; the clone folders
   stay unless `--delete`, which removes only folders that are clean and not
@@ -219,18 +241,18 @@ override the global defaults for this workspace. Same keys in JSON:
   "last_synced": "2026-10-10T14:05:12Z",
   "groups": [
     {
-      "url": "https://github.com/ariva",
+      "url": "https://github.com/example-corp",
       "kind": "github-user",
       "listed_at": "2026-10-10T14:00:00Z",
       "filters": { "include_archived": false, "include_forks": false },
       "repos": [
         {
-          "name": "tools-procs",
-          "url": "https://github.com/ariva/tools-procs",
-          "ssh_url": "git@github.com:ariva/tools-procs.git",
+          "name": "procs",
+          "url": "https://github.com/example-corp/procs",
+          "ssh_url": "git@github.com:example-corp/procs.git",
           "sync": true,
           "on_dirty": "fetch",
-          "path": "ariva/tools-procs",
+          "path": "example-corp/procs",
           "default_branch": "main",
           "pushed_at": "2026-10-09T22:11:00Z",
           "updated_at": "2026-10-10T14:05:12Z",
@@ -289,7 +311,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (27 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (29 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text
@@ -298,4 +320,5 @@ just --list     # build, release, install (cargo install + code-sync update), re
 
 Without `just`: `cargo test`, `cargo clippy --all-targets`.
 
-See `docs/ARCHITECTURE.md`.
+See `docs/ARCHITECTURE.md`. Worked examples: `docs/USAGE.md`; common
+questions: `docs/FAQ.md`.
