@@ -72,6 +72,7 @@ code-sync move <NAME|PATH>... --into DIR | --to PATH [--into-workspace NAME] [-y
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
+code-sync list | ls [NAME...] [--all-workspaces]   repos from the file: no., state, last synced, name, path, url
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
@@ -84,6 +85,33 @@ code-sync completions bash|zsh|fish           completion script to stdout
 Global flags on every command: `-C/--config FILE` (use this workspace file),
 `-w/--workspace PATH|NAME` (a registered workspace), `-v` (echo git
 commands), `-q`, `--json`, `--dry`.
+
+`--json` turns every command into one JSON document on stdout (nothing
+else is printed there), same envelope as psm:
+
+```json
+{
+  "code-sync": { "version": "1.0.0", "built": "2026-10-15", "commit": "5e3df62", "schema": 1 },
+  "command": "move",
+  "options": { "names": ["alpha"], "into": "vendor", "dry": true },
+  "workspace": "/home/me/.config/code-sync/workspaces/lab.toml",
+  "started": "2026-10-15T19:31:08Z",
+  "elapsed_ms": 3,
+  "data": { "plan": [ { "name": "alpha", "from": "alpha", "to": "vendor/alpha", "skip": null } ], "skipped": 0 }
+}
+```
+
+`command` is the canonical path (`ls` reports `list`, `workspace list` is
+`workspace.list`, no command is `list`); `options` holds what was typed, by
+clap id; `workspace` is the resolved file or null. `data` per command:
+`init` {settings, workspace, root, default}, `add` {new, repos, summary},
+`sync` / `push` {plan, repos, summary}, `move` / `remove` {plan, moved |
+removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
+rows, `list` {workspace, config, root, repos} or an array, `workspace list`
+rows, `workspace default` {default}, `history` runs, `update` {settings,
+workspaces, completions}, `completions` {shell, binary, script}. A failed
+command keeps the envelope, adds `error` and exits non-zero. The dashboard
+never opens under `--json`.
 
 `--dry` goes before the command and changes nothing: `sync` prints its plan
 (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason), `push`,
@@ -153,6 +181,8 @@ dashboard with its dry-run setting on. Other commands ignore it.
 - `update`: rewrites the global file only when its `version` is older than
   the tool's (comments survive otherwise), rewrites every registered
   workspace file, then writes the completion scripts. Safe to rerun.
+- `ls` (`list`): the workspace file as a table, file order; no git, no
+  network. `--json` gives the same fields as objects.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
@@ -311,7 +341,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (29 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (31 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

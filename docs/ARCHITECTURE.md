@@ -14,7 +14,8 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone; names on the group's `removed` list are skipped), `repo_path()` from `structure` (`{kind}` = `archived` / `forks` / empty segment dropped; decided once, the path is the key) |
 | `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history. `move_plan()` → `move_repos()`: new path per repo (`--into DIR/<folder>` or exact `--to`, relative to the destination root, absolute when outside it), folder renamed with `fs::rename`, `path` updated or, with a destination workspace, the entry carried over (`single` group, source `removed` list), saved per repo. `remove_plan()` → `remove()`: entries dropped, folders only when `--delete` and clean + not ahead, emptied `single` groups dropped, workspace saved |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
-| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `move` (names resolved; `--into-workspace` loads the destination; a target outside the root is matched against every registered workspace's root, offering that workspace, else a warning and a question; `sync::move_plan` / `move_repos`), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--group`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `build.rs` | `CODE_SYNC_GIT_HASH` / `CODE_SYNC_BUILD_DATE` for the JSON envelope, `unknown` outside git |
+| `src/main.rs` | output layer (`say!`, `jset`/`jpush`/`jdata`, `given()`, `envelope()`); clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `move` (names resolved; `--into-workspace` loads the destination; a target outside the root is matched against every registered workspace's root, offering that workspace, else a warning and a question; `sync::move_plan` / `move_repos`), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--group`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `ls` (file only), `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
@@ -111,6 +112,20 @@ others continue.
   acting; `add` and `refresh` run their listing on the in-memory workspace
   and skip the save, picker and clone. `ponytail: init, update and workspace
   default ignore it; they print what they write anyway.`
+- **One JSON envelope, psm's shape**: `--json` sets a process-wide flag;
+  text output goes through the `say!` macro (silent under the flag) and
+  commands put their result into `data` with `jset` / `jpush` / `jdata`.
+  `main` parses once with clap matches, derives `command` (dotted path)
+  and `options` (every id given on the command line, psm's `given()`),
+  and prints the document after the command returns, error included.
+  `build.rs` stamps commit and build date into the `code-sync` block.
+  `serde_json` has `preserve_order` on, so the envelope keeps that key
+  order and `data` comes last, however long it is.
+  `ponytail: a global Mutex<Value> instead of threading a sink through
+  every function; fine for a CLI that prints once.`
+- **EPIPE is not a crash**: `main` sets a panic hook that exits 0 when the
+  payload says `Broken pipe`, so `code-sync ls | head` stays quiet.
+  `ponytail: no libc dependency for SIGPIPE; the hook is enough.`
 - **TUI is a reducer**: `app.rs` has no terminal code; `mod.rs` maps
   crossterm keys to `Key` and draws. Tests feed `Msg`/`Key` and read state,
   or render into `TestBackend`. `ponytail: one match over Key per screen in
@@ -128,7 +143,7 @@ others continue.
 generated bash, zsh and fish scripts in the real shells against
 `cases.txt` (`just test-completions`); `docker/README.md` has the
 mechanics. `tests/cli.rs` keeps textual anchors on the scripts so the
-usual `cargo test` catches a renamed command without Docker. Static
+usual `cargo test` catches a renamed command without Docker. Aliases must be `visible_alias`, hidden ones get no completion. Static
 scripts only: repo and workspace names are not completed (`ponytail:`
 clap_complete's dynamic mode if wanted).
 

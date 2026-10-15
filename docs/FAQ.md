@@ -43,6 +43,12 @@ otherwise it errors and nothing changes. Clone there instead.
 `code-sync --dry sync`, `--dry push`, `--dry remove`, `--dry move`, `--dry
 add`, `--dry refresh`.
 
+**Can I script it?**
+`--json` before any command prints one document with a fixed envelope
+(tool version, command, options, workspace, timing) and the command's
+`data`; errors come in the same shape with `error` set. See README
+"Global flags" and `docs/USAGE.md` "Scripting".
+
 **What does `add --mine` need?**
 A token: `$GITHUB_TOKEN`, then `$GH_TOKEN`, then `gh auth token`. Public
 owners work without one (60 requests/hour).

@@ -164,6 +164,9 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "workspace",
         "history",
         "completions",
+        "list",
+        "ls",
+        "--all-workspaces",
         "--local",
         "--fetch-only",
         "--no-fetch",
@@ -265,4 +268,143 @@ fn dry_add_and_sync_change_nothing() {
     let out = run(&home, &ws, &["sync", "-n"]);
     assert!(!out.status.success(), "-n is gone");
     drop(tmp);
+}
+
+#[test]
+fn ls_lists_the_file_without_git() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "two", "-y"]);
+    let out = csync(&home, &ws, &["ls"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "workspace ws", "{out}");
+    assert!(
+        lines[1].starts_with("config    ") && lines[1].ends_with("ws.toml"),
+        "{out}"
+    );
+    assert!(lines[2].starts_with("root      "), "{out}");
+    assert!(
+        lines[4].starts_with("no.  state        last synced          name"),
+        "{out}"
+    );
+    assert!(lines[5].starts_with("1    up-to-date"), "{out}");
+    assert!(lines[6].contains(" two"), "{out}");
+    assert_eq!(lines.len(), 7);
+    let one = csync(&home, &ws, &["list", "one"]);
+    assert_eq!(one.lines().count(), 6);
+    let json = csync(&home, &ws, &["--json", "ls"]);
+    assert!(
+        json.contains("\"workspace\": \"ws\"")
+            && json.contains("\"no\": 1")
+            && json.contains("\"path\": \"two\""),
+        "{json}"
+    );
+    assert!(!run(&home, &ws, &["ls", "nope"]).status.success());
+    // every registered workspace, one block each
+    let other = ws.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    csync(&home, &other, &["init", "--no-default"]);
+    let out = csync(&home, &ws, &["list", "--all-workspaces"]);
+    assert_eq!(out.matches("workspace ").count(), 2, "{out}");
+    assert!(out.contains("workspace other"), "{out}");
+    let json = csync(&home, &ws, &["--json", "list", "--all-workspaces"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(
+        v["data"].is_array() && json.contains("\"workspace\": \"other\""),
+        "{json}"
+    );
+}
+
+/// Every `--json` run is one document: tool block, command path, options, workspace,
+/// timing, then the command's `data`; errors land in the same envelope.
+#[test]
+fn json_envelope_on_every_command() {
+    let (_tmp, home, ws, _up) = setup();
+    let doc = |args: &[&str]| -> (serde_json::Value, bool) {
+        let out = run(&home, &ws, args);
+        let text = String::from_utf8_lossy(&out.stdout);
+        let v: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|e| panic!("{args:?}: {e}\n{text}"));
+        let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        let want = [
+            "code-sync",
+            "command",
+            "options",
+            "workspace",
+            "started",
+            "elapsed_ms",
+        ];
+        assert!(
+            keys.starts_with(&want) && keys.last() == Some(&"data"),
+            "{args:?}: key order {keys:?}"
+        );
+        assert_eq!(v["code-sync"]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(v["code-sync"]["schema"], 1);
+        (v, out.status.success())
+    };
+    let (v, ok) = doc(&["--json", "init"]);
+    assert!(
+        ok && v["command"] == "init" && v["data"]["default"] == true,
+        "{v}"
+    );
+    assert!(v["workspace"].as_str().unwrap().ends_with("ws.toml"), "{v}");
+    let (v, ok) = doc(&["--json", "add", "one", "two", "-y"]);
+    assert!(ok && v["data"]["new"].as_array().unwrap().len() == 2, "{v}");
+    assert!(
+        v["data"]["summary"].is_null(),
+        "imported clones: nothing to clone\n{v}"
+    );
+    assert_eq!(v["options"]["targets"], serde_json::json!(["one", "two"]));
+    let (v, _) = doc(&["--json"]);
+    assert!(
+        v["command"] == "list" && v["data"]["repos"].as_array().unwrap().len() == 2,
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "ls", "one"]);
+    assert!(
+        v["command"] == "list" && v["options"]["names"] == serde_json::json!(["one"]),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "--dry", "sync"]);
+    assert!(
+        v["options"]["dry"] == true && v["data"]["plan"][0]["action"] == "pull",
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "sync"]);
+    assert_eq!(v["data"]["summary"]["updated"], 0, "{v}");
+    let (v, _) = doc(&["--json", "status"]);
+    assert!(
+        v["data"].as_array().unwrap().len() == 2 && v["data"][0]["git"]["branch"] == "main",
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "--dry", "move", "one", "--into", "sub"]);
+    assert_eq!(v["data"]["plan"][0]["to"], "sub/one", "{v}");
+    let (v, _) = doc(&["--json", "remove", "two", "-y"]);
+    assert!(
+        v["data"]["removed"] == 1 && v["data"]["plan"][0]["name"] == "two",
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "workspace", "list"]);
+    assert!(
+        v["command"] == "workspace.list" && v["data"].is_array(),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "history", "-n", "1"]);
+    assert!(
+        v["options"]["n"] == 1 && v["data"].as_array().unwrap().len() == 1,
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "completions", "bash"]);
+    assert!(
+        v["data"]["script"]
+            .as_str()
+            .unwrap()
+            .contains("complete -F"),
+        "{v}"
+    );
+    let (v, ok) = doc(&["--json", "list", "nope"]);
+    assert!(
+        !ok && v["error"] == "unknown repo \"nope\"" && v["data"].is_null(),
+        "{v}"
+    );
 }

@@ -34,7 +34,9 @@ code-sync                       # dashboard: space toggles sync, s/S sync, P pus
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
-code-sync status                # no network; --fetch first, --uncommitted, --behind
+code-sync list                  # the file as a table: no. state last-synced name path url (no git); alias ls
+code-sync list --all-workspaces # same, one block per registered workspace
+code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
 code-sync push                  # repos ahead of upstream, plain push, asks first
 code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
 code-sync history               # last runs
@@ -175,6 +177,18 @@ every removed name is remembered, so `refresh` does not bring them back.
 $ code-sync remove old-tool                     # one repo by name, folder stays
 $ code-sync refresh --removed                    # offer remembered repos again in the picker
 ```
+
+## Scripting
+
+```bash
+code-sync --json list | jq '.data.repos[] | select(.state != "up-to-date") | .name'
+code-sync --json --dry sync | jq '.data.plan[] | select(.action == "clone") | .path'
+code-sync --json sync | jq '.data.summary'
+```
+
+Every command gives the same envelope (`code-sync`, `command`, `options`,
+`workspace`, `started`, `elapsed_ms`, `data`); README lists `data` per
+command. A failure keeps the envelope and adds `error`.
 
 ## After an install or upgrade
 

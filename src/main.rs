@@ -9,7 +9,158 @@ use code_sync::{git, github, history, sync, tui};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+
+// ---- output layer ---------------------------------------------------------------------------
+// Text goes through `say!` (silent under --json); a command's JSON data is collected with
+// `jset` / `jpush` / `jdata` and printed once, inside the envelope, when main returns.
+static JSON: AtomicBool = AtomicBool::new(false);
+static DATA: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+static WS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+macro_rules! say {
+    ($($t:tt)*) => {
+        if !JSON.load(Ordering::Relaxed) {
+            println!($($t)*)
+        }
+    };
+}
+
+fn json_mode() -> bool {
+    JSON.load(Ordering::Relaxed)
+}
+
+/// `data[key] = value` (data becomes an object if it is not one yet).
+fn jset(key: &str, value: impl serde::Serialize) {
+    let mut d = DATA.lock().unwrap();
+    if !matches!(*d, Some(serde_json::Value::Object(_))) {
+        *d = Some(serde_json::json!({}));
+    }
+    d.as_mut().unwrap()[key] = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
+}
+
+/// Append to the array at `data[key]`.
+fn jpush(key: &str, value: impl serde::Serialize) {
+    let mut d = DATA.lock().unwrap();
+    if !matches!(*d, Some(serde_json::Value::Object(_))) {
+        *d = Some(serde_json::json!({}));
+    }
+    let obj = d.as_mut().unwrap();
+    if !obj[key].is_array() {
+        obj[key] = serde_json::json!([]);
+    }
+    obj[key]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::to_value(value).unwrap_or(serde_json::Value::Null));
+}
+
+/// Replace the whole `data` (for commands whose output is one list or object).
+fn jdata(value: impl serde::Serialize) {
+    *DATA.lock().unwrap() = Some(serde_json::to_value(value).unwrap_or(serde_json::Value::Null));
+}
+
+/// The command path (`workspace.list`, `list` for a bare `code-sync --json`) and every
+/// option that came from the command line, by id: `true` for a flag, a number when it reads
+/// as one, else the text, a list when the option takes several. `--json` and help are left
+/// out. Same shape as psm's envelope.
+fn given(
+    cmd: &clap::Command,
+    matches: &clap::ArgMatches,
+) -> (String, serde_json::Map<String, serde_json::Value>) {
+    use clap::ArgAction;
+    use clap::parser::ValueSource;
+    use serde_json::Value;
+    let scalar = |raw: &std::ffi::OsStr| -> Value {
+        let text = raw.to_string_lossy();
+        match text.as_ref() {
+            "true" => Value::Bool(true),
+            "false" => Value::Bool(false),
+            t => t
+                .parse::<i64>()
+                .map_or_else(|_| Value::String(t.to_string()), Value::from),
+        }
+    };
+    let mut path = Vec::new();
+    let mut options = serde_json::Map::new();
+    let (mut cmd, mut m) = (cmd, matches);
+    loop {
+        for arg in cmd.get_arguments() {
+            let id = arg.get_id().as_str();
+            if ["json", "help"].contains(&id)
+                || options.contains_key(id)
+                || m.value_source(id) != Some(ValueSource::CommandLine)
+            {
+                continue;
+            }
+            let value = match arg.get_action() {
+                ArgAction::SetTrue | ArgAction::SetFalse => Value::Bool(m.get_flag(id)),
+                ArgAction::Count => Value::from(m.get_count(id)),
+                ArgAction::Help
+                | ArgAction::HelpShort
+                | ArgAction::HelpLong
+                | ArgAction::Version => continue,
+                _ => {
+                    let mut values: Vec<Value> =
+                        m.get_raw(id).into_iter().flatten().map(scalar).collect();
+                    if values.len() == 1 && arg.get_num_args().is_none_or(|n| n.max_values() <= 1) {
+                        values.pop().unwrap()
+                    } else {
+                        Value::Array(values)
+                    }
+                }
+            };
+            options.insert(id.to_string(), value);
+        }
+        match m.subcommand() {
+            Some((name, sub)) => {
+                path.push(name.to_string());
+                cmd = cmd
+                    .find_subcommand(name)
+                    .expect("a matched subcommand exists");
+                m = sub;
+            }
+            None => break,
+        }
+    }
+    if path.is_empty() || path[0] == "tui" || path[0] == "select" {
+        path = vec!["list".into()]; // no terminal UI in JSON mode
+    }
+    (path.join("."), options)
+}
+
+/// The one JSON document: who wrote it, what ran, when, how long, then `data`.
+fn envelope(
+    command: &str,
+    options: serde_json::Map<String, serde_json::Value>,
+    started: &str,
+    begun: std::time::Instant,
+    error: Option<String>,
+) -> serde_json::Value {
+    let mut doc = serde_json::json!({
+        "code-sync": {
+            "version": env!("CARGO_PKG_VERSION"),
+            "built": env!("CODE_SYNC_BUILD_DATE"),
+            "commit": env!("CODE_SYNC_GIT_HASH"),
+            "schema": config::VERSION,
+        },
+        "command": command,
+        "options": options,
+        "workspace": *WS_FILE.lock().unwrap(),
+        "started": started,
+        "elapsed_ms": begun.elapsed().as_millis() as u64,
+    });
+    if let Some(e) = error {
+        doc["error"] = serde_json::Value::String(e);
+    }
+    doc["data"] = DATA
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap_or(serde_json::Value::Null);
+    doc
+}
 
 #[derive(Parser)]
 #[command(
@@ -168,6 +319,15 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// List the workspace's repos from the file: no git, no network
+    #[command(visible_alias = "ls")]
+    List {
+        /// Repo names or paths (default: all)
+        names: Vec<String>,
+        /// Every registered workspace, one block each
+        #[arg(long, conflicts_with = "names")]
+        all_workspaces: bool,
+    },
     /// Show every repo: branch, ahead/behind, local changes, last sync
     Status {
         names: Vec<String>,
@@ -229,18 +389,48 @@ enum WsCmd {
 }
 
 fn main() -> std::process::ExitCode {
-    match real_main() {
-        Ok(code) => code,
+    // `code-sync ls | head`: a closed pipe is not a crash. println! panics on EPIPE and
+    // std has no stable SIGPIPE knob, so the panic is caught here instead.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| info.payload().downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        if msg.contains("Broken pipe") {
+            std::process::exit(0);
+        }
+        default_hook(info);
+    }));
+    let begun = std::time::Instant::now();
+    let started = code_sync::now();
+    let cmd = Cli::command();
+    let matches = cmd.clone().get_matches();
+    let (command, options) = given(&cmd, &matches);
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    JSON.store(cli.json, Ordering::Relaxed);
+    let (code, error) = match real_main(cli) {
+        Ok(code) => (code, None),
         Err(e) => {
             eprintln!("error: {e:#}");
-            std::process::ExitCode::from(2)
+            (std::process::ExitCode::from(2), Some(format!("{e:#}")))
         }
+    };
+    if json_mode() {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&envelope(&command, options, &started, begun, error))
+                .unwrap_or_default()
+        );
     }
+    code
 }
 
-fn real_main() -> Result<std::process::ExitCode> {
-    let cli = Cli::parse();
-    git::VERBOSITY.store(cli.verbose, std::sync::atomic::Ordering::Relaxed);
+fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
+    git::VERBOSITY.store(cli.verbose, Ordering::Relaxed);
     let global = config::load_global()?;
     let cwd = std::env::current_dir()?;
     let ok = std::process::ExitCode::SUCCESS;
@@ -251,9 +441,16 @@ fn real_main() -> Result<std::process::ExitCode> {
             cli.workspace.as_deref(),
             &cwd,
         )?;
+        *WS_FILE.lock().unwrap() = Some(f.clone());
         Workspace::load(&f)
     };
     match cli.cmd {
+        None | Some(Cmd::Tui) | Some(Cmd::Select) if cli.json => {
+            // no terminal UI in JSON mode: the workspace listing instead
+            let ws = open(&global)?;
+            jdata(list_ws(&ws, &[], true)?);
+            Ok(ok)
+        }
         None | Some(Cmd::Tui) | Some(Cmd::Select) => {
             let ws = match open(&global) {
                 Ok(ws) => ws,
@@ -283,8 +480,9 @@ fn real_main() -> Result<std::process::ExitCode> {
             let gp = config::global_path();
             if !gp.is_file() {
                 config::save_global(&global)?;
+                jset("created_settings", true);
                 if !cli.quiet {
-                    println!("created {}", gp.display());
+                    say!("created {}", gp.display());
                 }
             }
             let fmt = format.or(global.defaults.format).unwrap_or(Format::Toml);
@@ -344,6 +542,7 @@ fn real_main() -> Result<std::process::ExitCode> {
             }
             ws.save()?;
             let file = ws.file.canonicalize()?;
+            *WS_FILE.lock().unwrap() = Some(file.clone());
             if !global.workspaces.contains(&file) {
                 global.workspaces.push(file.clone());
             }
@@ -351,17 +550,21 @@ fn real_main() -> Result<std::process::ExitCode> {
                 global.default_workspace = Some(file.clone());
             }
             config::save_global(&global)?;
+            jset("settings", &gp);
+            jset("workspace", &file);
+            jset("root", &root);
+            jset("default", global.default_workspace.as_ref() == Some(&file));
             if !cli.quiet {
                 let mark = if global.default_workspace.as_ref() == Some(&file) {
                     " (default)"
                 } else {
                     ""
                 };
-                println!("workspace {}{mark}", file.display());
-                println!("root      {}", root.display());
-                println!("next: code-sync add <url|path>...   then: code-sync sync");
+                say!("workspace {}{mark}", file.display());
+                say!("root      {}", root.display());
+                say!("next: code-sync add <url|path>...   then: code-sync sync");
                 if local {
-                    println!(
+                    say!(
                         "tip: add code-sync.history.json to .gitignore (sync run log, rewritten every run)"
                     );
                 }
@@ -393,9 +596,15 @@ fn real_main() -> Result<std::process::ExitCode> {
             for t in &targets {
                 new.extend(add_target(&mut ws, t, &opts, filters, depth, &cwd)?);
             }
+            let rows: Vec<serde_json::Value> = ws
+                .repos()
+                .filter(|r| new.contains(&r.name))
+                .map(|r| serde_json::json!({"name": r.name, "path": r.path, "url": r.url}))
+                .collect();
+            jset("new", &rows);
             if cli.dry {
                 for r in ws.repos().filter(|r| new.contains(&r.name)) {
-                    println!("{:<6} {:<40} {}", "add", r.name, r.path);
+                    say!("{:<6} {:<40} {}", "add", r.name, r.path);
                 }
                 return Ok(ok);
             }
@@ -447,7 +656,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                     });
                     match owner {
                         Some((name, o)) => {
-                            println!(
+                            say!(
                                 "{} is inside workspace {name:?} ({})",
                                 target.display(),
                                 o.root().display()
@@ -468,7 +677,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                             }
                         }
                         None => {
-                            println!(
+                            say!(
                                 "warning: {} is outside this workspace's folder ({}); the code will no longer live under it",
                                 target.display(),
                                 root.display()
@@ -486,13 +695,18 @@ fn real_main() -> Result<std::process::ExitCode> {
                 .as_ref()
                 .map(|d| format!("{}:", config::registry_name(&d.file)))
                 .unwrap_or_default();
+            if let Some(d) = &dst {
+                jset("into_workspace", &d.file);
+            }
+            jset("plan", &plan);
             for p in &plan {
                 match &p.skip {
-                    Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
-                    None => println!("{:<6} {:<40} {} -> {tag}{}", "move", p.name, p.from, p.to),
+                    Some(why) => say!("{:<6} {:<40} {why}", "skip", p.name),
+                    None => say!("{:<6} {:<40} {} -> {tag}{}", "move", p.name, p.from, p.to),
                 }
             }
             let todo = plan.iter().filter(|p| p.skip.is_none()).count();
+            jset("skipped", plan.len() - todo);
             if cli.dry || todo == 0 {
                 return Ok(if plan.len() > todo {
                     std::process::ExitCode::from(1)
@@ -511,8 +725,9 @@ fn real_main() -> Result<std::process::ExitCode> {
                 return Ok(ok);
             }
             let moved = sync::move_repos(&mut ws, dst.as_mut(), &plan)?;
+            jset("moved", moved);
             if !cli.quiet {
-                println!("{moved} repos moved, {} skipped", plan.len() - todo);
+                say!("{moved} repos moved, {} skipped", plan.len() - todo);
             }
             Ok(if plan.len() > todo {
                 std::process::ExitCode::from(1)
@@ -558,12 +773,14 @@ fn real_main() -> Result<std::process::ExitCode> {
                 }
             }
             let plan = sync::remove_plan(&ws, &selected, delete);
+            jset("plan", &plan);
+            jset("skipped", plan.iter().filter(|p| p.skip.is_some()).count());
             if dry_run || !cli.quiet {
                 for p in &plan {
                     match &p.skip {
-                        Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
-                        None if p.delete => println!("{:<6} {:<40} {}", "delete", p.name, p.path),
-                        None => println!("{:<6} {:<40} entry only", "remove", p.name),
+                        Some(why) => say!("{:<6} {:<40} {why}", "skip", p.name),
+                        None if p.delete => say!("{:<6} {:<40} {}", "delete", p.name, p.path),
+                        None => say!("{:<6} {:<40} entry only", "remove", p.name),
                     }
                 }
             }
@@ -574,7 +791,7 @@ fn real_main() -> Result<std::process::ExitCode> {
             let dels = plan.iter().filter(|p| p.delete).count();
             if todo == 0 {
                 if !cli.quiet {
-                    println!("nothing to remove");
+                    say!("nothing to remove");
                 }
                 return Ok(if plan.is_empty() {
                     ok
@@ -605,8 +822,10 @@ fn real_main() -> Result<std::process::ExitCode> {
                 }
             }
             let (removed, deleted) = sync::remove(&mut ws, &plan)?;
+            jset("removed", removed);
+            jset("deleted", deleted);
             if !cli.quiet {
-                println!(
+                say!(
                     "{removed} repos removed, {deleted} folders deleted, {} skipped",
                     plan.len() - todo
                 );
@@ -632,7 +851,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                 let new = do_refresh(&mut ws, &opts, yes, false)?;
                 ws.save()?;
                 if !cli.quiet && !new.is_empty() {
-                    println!("{} new repos", new.len());
+                    say!("{} new repos", new.len());
                 }
             }
             let mode = if fetch_only {
@@ -672,18 +891,19 @@ fn real_main() -> Result<std::process::ExitCode> {
             let plan = sync::push_plan(&ws, &selected, !no_fetch);
             let todo: Vec<sync::PushPlanned> =
                 plan.iter().filter(|p| p.skip.is_none()).cloned().collect();
+            jset("plan", &plan);
             if dry_run {
                 for p in &plan {
                     match &p.skip {
-                        Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
-                        None => println!("{:<6} {:<40} +{}", "push", p.name, p.ahead),
+                        Some(why) => say!("{:<6} {:<40} {why}", "skip", p.name),
+                        None => say!("{:<6} {:<40} +{}", "push", p.name, p.ahead),
                     }
                 }
                 return Ok(ok);
             }
             if todo.is_empty() {
                 if !cli.quiet {
-                    println!("nothing to push");
+                    say!("nothing to push");
                 }
                 return Ok(ok);
             }
@@ -708,6 +928,45 @@ fn real_main() -> Result<std::process::ExitCode> {
                 ok
             })
         }
+        Some(Cmd::List {
+            names,
+            all_workspaces,
+        }) => {
+            if !all_workspaces {
+                let ws = open(&global)?;
+                let v = list_ws(&ws, &names, cli.json)?;
+                if cli.json {
+                    jdata(v);
+                }
+                return Ok(ok);
+            }
+            let mut all = vec![];
+            for (i, w) in global.workspaces.iter().enumerate() {
+                let ws = match config::registry_file(w).map(|f| Workspace::load(&f)) {
+                    Some(Ok(ws)) => ws,
+                    other => {
+                        let why = match other {
+                            Some(Err(e)) => format!("{e:#}"),
+                            _ => "no workspace file".into(),
+                        };
+                        if cli.json {
+                            all.push(serde_json::json!({"workspace": config::registry_name(w), "file": w, "error": why}));
+                        } else {
+                            say!("workspace {}\nerror     {why}\n", config::registry_name(w));
+                        }
+                        continue;
+                    }
+                };
+                if !cli.json && i > 0 {
+                    say!();
+                }
+                all.push(list_ws(&ws, &[], cli.json)?);
+            }
+            if cli.json {
+                jdata(all);
+            }
+            Ok(ok)
+        }
         Some(Cmd::Status {
             names,
             fetch,
@@ -722,12 +981,28 @@ fn real_main() -> Result<std::process::ExitCode> {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
             let new = do_refresh(&mut ws, &opts, yes || cli.dry, removed)?;
+            jset("new", &new);
+            jset(
+                "gone",
+                ws.repos()
+                    .filter(|r| r.state == State::Gone)
+                    .map(|r| r.name.clone())
+                    .collect::<Vec<_>>(),
+            );
+            jset(
+                "removed_hidden",
+                ws.data
+                    .groups
+                    .iter()
+                    .map(|g| g.removed.len())
+                    .sum::<usize>(),
+            );
             if cli.dry {
                 for r in ws.repos() {
                     if new.contains(&r.name) {
-                        println!("{:<6} {:<40} {}", "new", r.name, r.path);
+                        say!("{:<6} {:<40} {}", "new", r.name, r.path);
                     } else if r.state == State::Gone {
-                        println!("{:<6} {:<40} {}", "gone", r.name, r.path);
+                        say!("{:<6} {:<40} {}", "gone", r.name, r.path);
                     }
                 }
             } else {
@@ -735,7 +1010,7 @@ fn real_main() -> Result<std::process::ExitCode> {
             }
             if !cli.quiet {
                 let hidden: usize = ws.data.groups.iter().map(|g| g.removed.len()).sum();
-                println!(
+                say!(
                     "{} new, {} gone, {hidden} removed (hidden; `refresh --removed` offers them)",
                     new.len(),
                     ws.repos().filter(|r| r.state == State::Gone).count()
@@ -775,9 +1050,10 @@ fn real_main() -> Result<std::process::ExitCode> {
                 global.default_workspace = Some(f.canonicalize()?);
             }
             config::save_global(&global)?;
+            jset("default", &global.default_workspace);
             match &global.default_workspace {
-                Some(d) => println!("{}", d.display()),
-                None => println!("(no default workspace)"),
+                Some(d) => say!("{}", d.display()),
+                None => say!("(no default workspace)"),
             }
             Ok(ok)
         }
@@ -791,13 +1067,22 @@ fn real_main() -> Result<std::process::ExitCode> {
                         .map(|f| f.to_string_lossy().to_string())
                 })
                 .unwrap_or_else(|| "code-sync".into());
-            print!("{}", completion_script(shell, &bin));
+            let script = completion_script(shell, &bin);
+            if json_mode() {
+                jset("shell", shell.to_string());
+                jset("binary", &bin);
+                jset("script", &script);
+            } else {
+                print!("{script}");
+            }
             Ok(ok)
         }
         Some(Cmd::Update { shell }) => {
             let p = config::global_path();
+            jset("settings_file", &p);
             if !p.is_file() {
-                println!(
+                jset("settings", "none");
+                say!(
                     "settings: none ({}); run `code-sync init` first",
                     p.display()
                 );
@@ -805,9 +1090,11 @@ fn real_main() -> Result<std::process::ExitCode> {
                 let mut g = global.clone();
                 g.version = config::VERSION;
                 config::save_global(&g)?;
-                println!("settings: upgraded to version {}", config::VERSION);
+                jset("settings", "upgraded");
+                say!("settings: upgraded to version {}", config::VERSION);
             } else {
-                println!("settings: up to date");
+                jset("settings", "up to date");
+                say!("settings: up to date");
             }
             // ponytail: no per-version migration steps yet; serde defaults fill new keys.
             // Add a `match version` here when a key changes meaning.
@@ -819,9 +1106,16 @@ fn real_main() -> Result<std::process::ExitCode> {
                     Ok(mut ws) => {
                         ws.data.version = config::VERSION;
                         ws.save()?;
-                        println!("workspace {}: ok", file.display());
+                        jpush("workspaces", serde_json::json!({"file": file, "ok": true}));
+                        say!("workspace {}: ok", file.display());
                     }
-                    Err(e) => println!("workspace {}: skipped: {e:#}", file.display()),
+                    Err(e) => {
+                        jpush(
+                            "workspaces",
+                            serde_json::json!({"file": file, "ok": false, "error": format!("{e:#}")}),
+                        );
+                        say!("workspace {}: skipped: {e:#}", file.display())
+                    }
                 }
             }
             use clap_complete::Shell;
@@ -834,16 +1128,15 @@ fn real_main() -> Result<std::process::ExitCode> {
                         }
                         std::fs::write(&target, completion_script(sh, bin))
                             .with_context(|| format!("write {}", target.display()))?;
-                        println!("completions: {}", target.display());
+                        jpush("completions", &target);
+                        say!("completions: {}", target.display());
                     }
                     if sh == Shell::Zsh {
-                        println!(
-                            "  (needs `fpath=(~/.zfunc $fpath)` before `compinit` in ~/.zshrc)"
-                        );
+                        say!("  (needs `fpath=(~/.zfunc $fpath)` before `compinit` in ~/.zshrc)");
                     }
-                    println!("open a new shell to pick the completions up");
+                    say!("open a new shell to pick the completions up");
                 }
-                _ => println!(
+                _ => say!(
                     "completions: unknown shell; run `code-sync completions <bash|zsh|fish>` by hand"
                 ),
             }
@@ -853,17 +1146,20 @@ fn real_main() -> Result<std::process::ExitCode> {
             let ws = open(&global)?;
             let runs = history::read(&ws.history_file());
             if cli.json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&runs[..runs.len().min(n)])?
-                );
+                jdata(&runs[..runs.len().min(n)]);
             } else {
-                println!(
+                say!(
                     "{:<20} {:>8} {:>5} {:>7} {:>6} {:>7} {:>6}",
-                    "started", "ms", "total", "updated", "failed", "skipped", "cloned"
+                    "started",
+                    "ms",
+                    "total",
+                    "updated",
+                    "failed",
+                    "skipped",
+                    "cloned"
                 );
                 for r in runs.iter().take(n) {
-                    println!(
+                    say!(
                         "{:<20} {:>8} {:>5} {:>7} {:>6} {:>7} {:>6}",
                         r.started_at,
                         r.duration_ms,
@@ -951,7 +1247,7 @@ fn add_target(
 }
 
 fn report_count(ws: &Workspace, new: usize) {
-    println!(
+    say!(
         "{}: {} repos ({} new)",
         ws.file.display(),
         ws.repo_count(),
@@ -1233,12 +1529,12 @@ fn print_events(rx: mpsc::Receiver<sync::SyncEvent>, quiet: bool, json: bool) ->
                     failed += 1;
                 }
                 if json {
-                    println!(
-                        "{}",
-                        serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg})
+                    jpush(
+                        "repos",
+                        serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg}),
                     );
                 } else if !quiet || state == State::Error {
-                    println!(
+                    say!(
                         "{:<40} {:<12} {:<8} {}",
                         name,
                         state.name(),
@@ -1247,10 +1543,16 @@ fn print_events(rx: mpsc::Receiver<sync::SyncEvent>, quiet: bool, json: bool) ->
                     );
                 }
             }
-            sync::SyncEvent::Finished(r) if !quiet && !json => {
-                println!(
+            sync::SyncEvent::Finished(r) if json => jset("summary", &r),
+            sync::SyncEvent::Finished(r) if !quiet => {
+                say!(
                     "{} repos: {} updated, {} cloned, {} skipped, {} failed, {} ms",
-                    r.total, r.updated, r.cloned, r.skipped, r.failed, r.duration_ms
+                    r.total,
+                    r.updated,
+                    r.cloned,
+                    r.skipped,
+                    r.failed,
+                    r.duration_ms
                 );
             }
             _ => {}
@@ -1283,9 +1585,15 @@ fn run_sync(
         }
     }
     let plan = sync::plan(&ws, &selected, mode);
+    jset(
+        "plan",
+        plan.iter()
+            .map(|p| serde_json::json!({"action": p.action.name(), "name": p.name, "path": p.path, "reason": p.reason}))
+            .collect::<Vec<_>>(),
+    );
     if dry_run {
         for p in &plan {
-            println!("{:<6} {:<40} {}", p.action.name(), p.name, p.reason);
+            say!("{:<6} {:<40} {}", p.action.name(), p.name, p.reason);
         }
         return Ok(std::process::ExitCode::SUCCESS);
     }
@@ -1339,19 +1647,27 @@ fn status(
             .iter()
             .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": r.state.name(), "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "path": r.path, "git": st}))
             .collect();
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        jdata(v);
         return Ok(());
     }
-    println!(
+    say!(
         "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} description",
-        "", "name", "state", "branch", "+", "-", "changes", "updated_at", "hash"
+        "",
+        "name",
+        "state",
+        "branch",
+        "+",
+        "-",
+        "changes",
+        "updated_at",
+        "hash"
     );
     for (r, st) in rows {
         let (branch, ahead, behind, dirty) = match &st {
             Some(s) => (s.branch.clone(), s.ahead, s.behind, s.dirty_label()),
             None => ("-".into(), 0, 0, "-".into()),
         };
-        println!(
+        say!(
             "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} {}",
             if r.sync { "[x]" } else { "[ ]" },
             r.name,
@@ -1384,11 +1700,11 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
             .iter()
             .map(|(p, ws)| serde_json::json!({"name": config::registry_name(p), "file": p, "root": ws.as_ref().map(|w| w.root()), "default": global.default_workspace.as_ref() == Some(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
             .collect();
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        jdata(v);
         return Ok(());
     }
     if rows.is_empty() {
-        println!("no registered workspaces (run `code-sync init` in a folder)");
+        say!("no registered workspaces (run `code-sync init` in a folder)");
     }
     for (p, ws) in rows {
         let mark = if global.default_workspace.as_ref() == Some(&p) {
@@ -1398,13 +1714,13 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
         };
         let name = config::registry_name(&p);
         match ws {
-            Some(w) => println!(
+            Some(w) => say!(
                 "{mark} {name:<20} {:<40} {:>4} repos  last sync {}",
                 w.root().display(),
                 w.repo_count(),
                 w.data.last_synced.as_deref().unwrap_or("never")
             ),
-            None => println!("{mark} {name:<20} {:<40} (file missing)", p.display()),
+            None => say!("{mark} {name:<20} {:<40} (file missing)", p.display()),
         }
     }
     Ok(())
@@ -1469,4 +1785,57 @@ fn completion_target(shell: clap_complete::Shell, bin: &str) -> PathBuf {
             .join("fish/completions")
             .join(format!("{bin}.fish")),
     }
+}
+
+/// `list`: header (name, file, root) and the repo table from the file alone. With `json` nothing
+/// is printed and the same data comes back as one object.
+fn list_ws(ws: &Workspace, names: &[String], json: bool) -> Result<serde_json::Value> {
+    let rows: Vec<&Repo> = ws
+        .repos()
+        .filter(|r| names.is_empty() || names.iter().any(|n| n == &r.name || n == &r.path))
+        .collect();
+    for n in names {
+        if !rows.iter().any(|r| &r.name == n || &r.path == n) {
+            bail!("unknown repo {n:?}");
+        }
+    }
+    let name = config::registry_name(&ws.file);
+    if json {
+        let v: Vec<serde_json::Value> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "name": r.name, "path": r.path, "url": r.url})
+            })
+            .collect();
+        return Ok(serde_json::json!({
+            "workspace": name, "file": ws.file, "root": ws.root(), "repos": v
+        }));
+    }
+    say!("workspace {name}");
+    say!("config    {}", ws.file.display());
+    say!("root      {}", ws.root().display());
+    say!();
+    let w = |f: fn(&Repo) -> usize| rows.iter().map(|r| f(r)).max().unwrap_or(0);
+    let (wn, wp) = (w(|r| r.name.len()).max(4), w(|r| r.path.len()).max(4));
+    say!(
+        "{:<4} {:<12} {:<20} {:<wn$} {:<wp$} url",
+        "no.",
+        "state",
+        "last synced",
+        "name",
+        "path"
+    );
+    for (i, r) in rows.iter().enumerate() {
+        say!(
+            "{:<4} {:<12} {:<20} {:<wn$} {:<wp$} {}",
+            i + 1,
+            r.state.name(),
+            r.updated_at.as_deref().unwrap_or("-"),
+            r.name,
+            r.path,
+            r.url
+        );
+    }
+    Ok(serde_json::Value::Null)
 }

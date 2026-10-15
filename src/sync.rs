@@ -366,7 +366,7 @@ pub fn run(
 }
 
 /// One repo in a push plan; `skip` says why it is left alone.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct PushPlanned {
     pub name: String,
     pub path: String,
@@ -456,7 +456,7 @@ pub fn push(ws: &Workspace, plan: &[PushPlanned], tx: &Sender<SyncEvent>) -> Run
 }
 
 /// One repo in a remove plan; `skip` says why it is left untouched.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct RemovePlanned {
     pub name: String,
     pub path: String,
@@ -524,7 +524,7 @@ pub fn remove(ws: &mut Workspace, plan: &[RemovePlanned]) -> Result<(usize, usiz
 }
 
 /// One repo in a move plan.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MovePlanned {
     pub name: String,
     pub from: String,
