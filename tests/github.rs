@@ -71,6 +71,7 @@ fn fixture_filters_and_merge() {
         kind: Kind::GithubUser,
         listed_at: None,
         filters: None,
+        removed: vec![],
         repos: vec![],
     };
     let new = merge_listing(&mut g, &listed, "{host}/{owner}/{repo}", true);
@@ -97,6 +98,17 @@ fn fixture_filters_and_merge() {
     assert_eq!(g.repos[1].state, State::Gone);
     assert!(!g.repos[2].sync, "new repos off until picked");
     assert_eq!(g.repos[2].path, "ariva/brand-new");
+
+    // a removed name is skipped by every later listing until taken off the list
+    g.repos.retain(|r| r.name != "brand-new");
+    g.removed.push("brand-new".into());
+    assert!(merge_listing(&mut g, &again, "{owner}/{repo}", false).is_empty());
+    assert!(g.repos.iter().all(|r| r.name != "brand-new"));
+    g.removed.clear();
+    assert_eq!(
+        merge_listing(&mut g, &again, "{owner}/{repo}", false),
+        vec!["brand-new"]
+    );
 }
 
 #[test]

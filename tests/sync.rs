@@ -199,3 +199,47 @@ fn push_only_repos_ahead_and_not_behind() {
     assert_eq!((r.updated, r.skipped), (0, 1));
     assert_eq!(git(&bare, &["rev-parse", "HEAD"]), newer);
 }
+
+#[test]
+fn remove_drops_entries_and_deletes_only_clean_clones() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bare, _up) = remote(tmp.path());
+    let root = tmp.path().join("ws");
+    let mut ws = ws_with(&root, &bare);
+    ws.group_mut("https://github.com/x/never", Kind::Single)
+        .repos
+        .push(Repo::new("never", "https://github.com/x/never", "x/never"));
+    let (mut ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    let dir = ws.repo_dir(repo(&ws));
+
+    // dirty clone: skipped whole, entry and folder stay; the never-cloned one just goes
+    std::fs::write(dir.join("a.txt"), "edit").unwrap();
+    let sel: Vec<&Repo> = ws.repos().collect();
+    let p = remove_plan(&ws, &sel, true);
+    assert_eq!(p[0].skip.as_deref(), Some("local changes ~1"));
+    assert_eq!((p[1].delete, p[1].skip.as_deref()), (false, None));
+    assert_eq!(remove(&mut ws, &p).unwrap(), (1, 0));
+    assert_eq!(ws.repo_count(), 1);
+    assert_eq!(ws.data.groups.len(), 1, "emptied single group dropped");
+    assert!(
+        ws.data.groups[0].removed.is_empty(),
+        "skipped repo not remembered"
+    );
+    assert!(dir.is_dir());
+
+    // ahead: skipped; clean: deleted
+    git(&dir, &["checkout", "-q", "--", "a.txt"]);
+    commit(&dir, "b.txt", "local");
+    let sel: Vec<&Repo> = ws.repos().collect();
+    let p = remove_plan(&ws, &sel, true);
+    assert_eq!(p[0].skip.as_deref(), Some("ahead by 1: push first"));
+    git(&dir, &["reset", "-q", "--hard", "origin/main"]);
+    let p = remove_plan(&ws, &sel, true);
+    assert!(p[0].delete);
+    assert_eq!(remove(&mut ws, &p).unwrap(), (1, 1));
+    assert!(!dir.exists());
+    assert_eq!(ws.repo_count(), 0);
+    let back = Workspace::load(&ws.file).unwrap();
+    assert_eq!(back.repo_count(), 0);
+    assert_eq!(back.data.groups[0].removed, vec!["repo"]);
+}

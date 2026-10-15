@@ -74,7 +74,37 @@ enum Cmd {
         include_archived: bool,
         #[arg(long)]
         include_forks: bool,
+        /// Clone path for the repos added now, instead of the workspace `structure`
+        /// (placeholders {owner} {kind} {repo} {host}, or a fixed folder for one repo)
+        #[arg(long, value_name = "PATTERN")]
+        structure: Option<String>,
         /// No prompts: clone new repos now
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Drop repos from the workspace; clone folders stay unless --delete
+    Remove {
+        /// Repo names or paths
+        names: Vec<String>,
+        /// Every fork (also turns include_forks off for the group, so refresh keeps them out)
+        #[arg(long)]
+        forks: bool,
+        /// Every archived repo (also turns include_archived off for the group)
+        #[arg(long)]
+        archived: bool,
+        /// Repos no longer listed at their owner (state gone)
+        #[arg(long)]
+        gone: bool,
+        /// Only repos of this owner URL
+        #[arg(long, value_name = "URL")]
+        group: Option<String>,
+        /// Also delete the clone folder; only clean folders not ahead of upstream
+        #[arg(long)]
+        delete: bool,
+        /// Print the plan and exit
+        #[arg(short = 'n', long)]
+        dry_run: bool,
+        /// No confirmation
         #[arg(short, long)]
         yes: bool,
     },
@@ -136,6 +166,9 @@ enum Cmd {
     },
     /// Re-list GitHub groups: add new repos, mark gone ones
     Refresh {
+        /// Offer repos dropped by `remove` again
+        #[arg(long)]
+        removed: bool,
         /// Enable and clone new repos without asking
         #[arg(short, long)]
         yes: bool,
@@ -324,10 +357,14 @@ fn real_main() -> Result<std::process::ExitCode> {
             depth,
             include_archived,
             include_forks,
+            structure,
             yes,
         }) => {
             let mut ws = open(&global)?;
-            let opts = ws.opts(&global);
+            let mut opts = ws.opts(&global);
+            if structure.is_some() {
+                opts.structure = structure;
+            }
             let filters = config::Filters {
                 include_archived,
                 include_forks,
@@ -345,6 +382,103 @@ fn real_main() -> Result<std::process::ExitCode> {
             }
             offer_clone(ws, &global, yes, cli.quiet, cli.json)
         }
+        Some(Cmd::Remove {
+            names,
+            forks,
+            archived,
+            gone,
+            group,
+            delete,
+            dry_run,
+            yes,
+        }) => {
+            let mut ws = open(&global)?;
+            if names.is_empty() && !forks && !archived && !gone {
+                bail!("nothing selected: give repo names, or --forks / --archived / --gone");
+            }
+            let group_url = group
+                .as_deref()
+                .map(|u| github::parse_url(u).map(|t| t.https_url()))
+                .transpose()?;
+            let in_group = |g: &&config::Group| group_url.as_ref().is_none_or(|u| &g.url == u);
+            let selected: Vec<&Repo> = ws
+                .data
+                .groups
+                .iter()
+                .filter(in_group)
+                .flat_map(|g| g.repos.iter())
+                .filter(|r| {
+                    names.iter().any(|n| n == &r.name || n == &r.path)
+                        || (forks && r.fork)
+                        || (archived && r.archived)
+                        || (gone && r.state == State::Gone)
+                })
+                .collect();
+            for n in &names {
+                if !selected.iter().any(|r| &r.name == n || &r.path == n) {
+                    bail!("unknown repo {n:?}");
+                }
+            }
+            let plan = sync::remove_plan(&ws, &selected, delete);
+            if dry_run || !cli.quiet {
+                for p in &plan {
+                    match &p.skip {
+                        Some(why) => println!("{:<6} {:<40} {why}", "skip", p.name),
+                        None if p.delete => println!("{:<6} {:<40} {}", "delete", p.name, p.path),
+                        None => println!("{:<6} {:<40} entry only", "remove", p.name),
+                    }
+                }
+            }
+            if dry_run {
+                return Ok(ok);
+            }
+            let todo = plan.iter().filter(|p| p.skip.is_none()).count();
+            let dels = plan.iter().filter(|p| p.delete).count();
+            if todo == 0 {
+                if !cli.quiet {
+                    println!("nothing to remove");
+                }
+                return Ok(if plan.is_empty() {
+                    ok
+                } else {
+                    std::process::ExitCode::from(1)
+                });
+            }
+            if !yes
+                && !confirm(
+                    &format!("Remove {todo} repos from the workspace ({dels} folders deleted)?"),
+                    !delete,
+                )
+            {
+                return Ok(ok);
+            }
+            // keep refresh / re-add from listing them again
+            for g in ws.data.groups.iter_mut() {
+                if !in_group(&&*g) {
+                    continue;
+                }
+                if let Some(f) = g.filters.as_mut() {
+                    if forks {
+                        f.include_forks = false;
+                    }
+                    if archived {
+                        f.include_archived = false;
+                    }
+                }
+            }
+            let (removed, deleted) = sync::remove(&mut ws, &plan)?;
+            if !cli.quiet {
+                println!(
+                    "{removed} repos removed, {deleted} folders deleted, {} skipped",
+                    plan.len() - todo
+                );
+            }
+            Ok(if plan.len() > todo {
+                std::process::ExitCode::from(1)
+            } else {
+                ok
+            })
+        }
         Some(Cmd::Sync {
             names,
             all,
@@ -358,7 +492,7 @@ fn real_main() -> Result<std::process::ExitCode> {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
             if refresh {
-                let new = do_refresh(&mut ws, &opts, yes)?;
+                let new = do_refresh(&mut ws, &opts, yes, false)?;
                 ws.save()?;
                 if !cli.quiet && !new.is_empty() {
                     println!("{} new repos", new.len());
@@ -447,14 +581,15 @@ fn real_main() -> Result<std::process::ExitCode> {
             status(&ws, &names, fetch, uncommitted, behind, cli.json)?;
             Ok(ok)
         }
-        Some(Cmd::Refresh { yes }) => {
+        Some(Cmd::Refresh { removed, yes }) => {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
-            let new = do_refresh(&mut ws, &opts, yes)?;
+            let new = do_refresh(&mut ws, &opts, yes, removed)?;
             ws.save()?;
             if !cli.quiet {
+                let hidden: usize = ws.data.groups.iter().map(|g| g.removed.len()).sum();
                 println!(
-                    "{} new, {} gone",
+                    "{} new, {} gone, {hidden} removed (hidden; `refresh --removed` offers them)",
                     new.len(),
                     ws.repos().filter(|r| r.state == State::Gone).count()
                 );
@@ -861,10 +996,18 @@ fn init_dir(ws: &mut Workspace, dir: &Path, depth: usize) -> Result<Vec<String>>
 }
 
 /// Re-list every GitHub group. New repos: `sync=false` + picker (or `--yes`: `sync=true`).
-fn do_refresh(ws: &mut Workspace, opts: &config::Opts, yes: bool) -> Result<Vec<String>> {
+/// `removed`: names on a group's `removed` list are listed again as new and go through the
+/// picker; the ones not picked are dropped again and stay on the list.
+fn do_refresh(
+    ws: &mut Workspace,
+    opts: &config::Opts,
+    yes: bool,
+    removed: bool,
+) -> Result<Vec<String>> {
     let token = github::token();
     let structure = opts.structure().to_string();
     let mut new = vec![];
+    let mut offered: Vec<(usize, String)> = vec![];
     for gi in 0..ws.data.groups.len() {
         let g = &ws.data.groups[gi];
         if !g.kind.is_listed() {
@@ -879,12 +1022,21 @@ fn do_refresh(ws: &mut Workspace, opts: &config::Opts, yes: bool) -> Result<Vec<
             )?,
             _ => github::list_owner(&t.owner, token.as_deref(), filters)?.0,
         };
-        new.extend(github::merge_listing(
-            &mut ws.data.groups[gi],
-            &repos,
-            &structure,
-            yes,
-        ));
+        let hidden = if removed {
+            std::mem::take(&mut ws.data.groups[gi].removed)
+        } else {
+            vec![]
+        };
+        let added = github::merge_listing(&mut ws.data.groups[gi], &repos, &structure, yes);
+        let g = &mut ws.data.groups[gi];
+        for n in hidden {
+            if added.contains(&n) {
+                offered.push((gi, n));
+            } else {
+                g.removed.push(n); // no longer listed at the owner: keep it remembered
+            }
+        }
+        new.extend(added);
     }
     if !yes && !new.is_empty() {
         let rows = ws
@@ -901,6 +1053,14 @@ fn do_refresh(ws: &mut Workspace, opts: &config::Opts, yes: bool) -> Result<Vec<
         for r in ws.repos_mut() {
             if keep.contains(&r.name) {
                 r.sync = true;
+            }
+        }
+        for (gi, n) in offered {
+            if !keep.contains(&n) {
+                let g = &mut ws.data.groups[gi];
+                g.repos.retain(|r| r.name != n);
+                g.removed.push(n.clone());
+                new.retain(|x| x != &n);
             }
         }
     }

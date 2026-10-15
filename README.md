@@ -45,6 +45,7 @@ code-sync init                                   # global settings + a workspace
 code-sync add https://github.com/ariva           # every repo of an owner (offers to clone)
 code-sync add git@github.com:ariva/tools-psm.git # one repo, over ssh
 code-sync add ../old-clone                       # an existing clone (or a folder of clones, --depth N)
+code-sync remove --forks --group https://github.com/ariva --delete   # drop the forks again, folders too
 code-sync                                        # dashboard
 code-sync sync                                   # later: get the latest code
 code-sync status                                 # no network: branch, ahead/behind, changes
@@ -62,12 +63,13 @@ find it by walking up.
 ```
 code-sync                                     dashboard (TUI) in the current workspace
 code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
-code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [-y]
+code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
+code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-n] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-n] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [-n] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
-code-sync refresh [-y]                        re-list GitHub groups: new repos, gone repos
+code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
 code-sync workspace list | default [PATH|NAME] | default --clear
 code-sync history [-n N]                      last sync runs
@@ -94,8 +96,20 @@ commands), `-q`, `--json`.
   listing is folded into that group. Archived repos and forks are listed only
   with the flags and land in `<owner>/archived/` and `<owner>/forks/`
   (`{kind}` in `structure`; a repo archived later keeps its folder, only the
-  flag changes). Without `-y` on a terminal it asks before cloning;
+  flag changes). `--structure PATTERN` sets the clone path for the repos
+  added by this call only: the same placeholders, or a fixed folder for one
+  repo (`add https://github.com/o/r --structure tools/r`). Known repos are
+  never moved. Without `-y` on a terminal it asks before cloning;
   non-interactive runs clone.
+- `remove`: names/paths, or `--forks` / `--archived` / `--gone` (combinable;
+  `--group URL` limits to one owner). Drops the entries; the clone folders
+  stay unless `--delete`, which removes only folders that are clean and not
+  ahead of upstream. Anything else is skipped whole (entry and folder stay,
+  exit code 1). `--forks` / `--archived` also switch the group's
+  `include_forks` / `include_archived` off, so `refresh` and a re-`add` do
+  not bring them back. Every removed name is remembered in the group's
+  `removed` list, so listings skip it until `refresh --removed` offers it
+  again. `-n` prints the plan; asks unless `-y`.
 - `sync`: default covers repos with `sync: true`; names or paths select
   explicitly; `--all` includes switched-off repos. `-n` prints the plan
   (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason). The
@@ -113,7 +127,9 @@ commands), `-q`, `--json`.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
-  nothing is deleted.
+  nothing is deleted. Names on a group's `removed` list are skipped and
+  counted; `--removed` puts them into the picker too, and the ones not
+  picked go back on the list.
 
 ## Dashboard
 
@@ -224,7 +240,9 @@ override the global defaults for this workspace. Same keys in JSON:
 ```
 
 Group `kind`: `github-user`, `github-org`, `github-mine`, `single`, `dir`.
-Only the `github-*` kinds are re-listed by `refresh`. `path` is relative to
+Only the `github-*` kinds are re-listed by `refresh`. A group's `removed =
+["name", ...]` (written by `remove`, omitted when empty) keeps those repos
+out of every listing until `refresh --removed`. `path` is relative to
 `root` and is the repo's unique key; `auth` and `on_dirty` per repo override
 the workspace. Optional fields (`error`, undecided `on_dirty`, empty
 `description`) are omitted, so the TOML form has the same keys.
@@ -264,7 +282,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (25 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (26 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

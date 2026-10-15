@@ -286,6 +286,7 @@ pub fn merge_listing(
                     r.state = State::NeedsUpdate;
                 }
             }
+            None if group.removed.contains(&a.name) => {}
             None => {
                 let path = repo_path(
                     structure,

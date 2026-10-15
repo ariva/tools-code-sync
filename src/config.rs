@@ -318,6 +318,10 @@ pub struct Group {
     pub listed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<Filters>,
+    /// Names dropped by `remove`; a listing skips them until `refresh --removed`.
+    /// ponytail: flat name list, no date or reason; a struct if anyone asks why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
     #[serde(default)]
     pub repos: Vec<Repo>,
 }
@@ -478,6 +482,7 @@ impl Workspace {
             kind,
             listed_at: None,
             filters: None,
+            removed: vec![],
             repos: vec![],
         });
         self.data.groups.last_mut().unwrap()

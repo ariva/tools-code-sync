@@ -1,14 +1,14 @@
 //! Plan then act: decide per repo (clone / pull / fetch / stash / skip), then run
 //! the plan on N threads. Never prints: progress goes out as `SyncEvent`s.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use crate::config::{Auth, CloneOpts, OnDirty, Opts, Repo, State, SyncMode, Workspace};
+use crate::config::{Auth, CloneOpts, Kind, OnDirty, Opts, Repo, State, SyncMode, Workspace};
 use crate::git;
 use crate::history::Run;
 
@@ -453,4 +453,72 @@ pub fn push(ws: &Workspace, plan: &[PushPlanned], tx: &Sender<SyncEvent>) -> Run
     run.duration_ms = started.elapsed().as_millis() as u64;
     let _ = tx.send(SyncEvent::Finished(run.clone()));
     run
+}
+
+/// One repo in a remove plan; `skip` says why it is left untouched.
+#[derive(Debug, Clone)]
+pub struct RemovePlanned {
+    pub name: String,
+    pub path: String,
+    /// The clone folder goes too (clean and not ahead of upstream).
+    pub delete: bool,
+    pub skip: Option<String>,
+}
+
+/// Entries go; with `delete` the clone folder goes too, but only when it is clean and
+/// not ahead of its upstream. Anything else is skipped whole: entry and folder stay.
+pub fn remove_plan(ws: &Workspace, repos: &[&Repo], delete: bool) -> Vec<RemovePlanned> {
+    repos
+        .iter()
+        .map(|r| {
+            let mut p = RemovePlanned {
+                name: r.name.clone(),
+                path: r.path.clone(),
+                delete: false,
+                skip: None,
+            };
+            let dir = ws.repo_dir(r);
+            if delete && git::is_repo(&dir) {
+                match git::status(&dir) {
+                    Err(e) => p.skip = Some(format!("{e:#}")),
+                    Ok(s) if s.dirty() => {
+                        p.skip = Some(format!("local changes {}", s.dirty_label()))
+                    }
+                    Ok(s) if s.ahead > 0 => {
+                        p.skip = Some(format!("ahead by {}: push first", s.ahead))
+                    }
+                    Ok(_) => p.delete = true,
+                }
+            }
+            p
+        })
+        .collect()
+}
+
+/// Apply a remove plan: drop the entries (and planned folders), drop emptied `single`
+/// groups, save. Returns (entries removed, folders deleted).
+pub fn remove(ws: &mut Workspace, plan: &[RemovePlanned]) -> Result<(usize, usize)> {
+    let mut deleted = 0;
+    let mut gone = Vec::new();
+    for p in plan.iter().filter(|p| p.skip.is_none()) {
+        if p.delete {
+            std::fs::remove_dir_all(ws.root().join(&p.path))
+                .with_context(|| format!("delete {}", p.path))?;
+            deleted += 1;
+        }
+        gone.push(p.path.clone());
+    }
+    for g in &mut ws.data.groups {
+        for r in g.repos.iter().filter(|r| gone.contains(&r.path)) {
+            if !g.removed.contains(&r.name) {
+                g.removed.push(r.name.clone());
+            }
+        }
+        g.repos.retain(|r| !gone.contains(&r.path));
+    }
+    ws.data
+        .groups
+        .retain(|g| g.kind != Kind::Single || !g.repos.is_empty());
+    ws.save()?;
+    Ok((gone.len(), deleted))
 }

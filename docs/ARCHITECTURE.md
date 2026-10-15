@@ -11,10 +11,10 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/lib.rs` | module list, `now()` (RFC 3339 UTC) |
 | `src/config.rs` | `Global`, `WorkspaceFile`, `Workspace`, `Opts` (overridable knobs, all `Option`), enums `Format`/`Auth`/`SyncMode`/`OnDirty`/`State`/`Kind`; load/save by extension (JSON or TOML, atomic `.tmp` + rename); walk-up lookup; `resolve()` for `-C`/`-w`/cwd/default; `absorb_duplicates()` |
 | `src/git.rs` | wrappers over `git` on PATH: clone, `status -b --porcelain` parser, fetch, `pull --ff-only` with diverged detection, head, upstream head, remote url, stash push/pop, log range, plain push. `VERBOSITY` echoes commands at `-v` |
-| `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone), `repo_path()` from `structure` (`{kind}` = `archived` / `forks` / empty segment dropped; decided once, the path is the key) |
-| `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history |
+| `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone; names on the group's `removed` list are skipped), `repo_path()` from `structure` (`{kind}` = `archived` / `forks` / empty segment dropped; decided once, the path is the key) |
+| `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history. `remove_plan()` → `remove()`: entries dropped, folders only when `--delete` and clean + not ahead, emptied `single` groups dropped, workspace saved |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
-| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--group`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
@@ -85,6 +85,16 @@ others continue.
 - **Duplicates fold into the owner group**: a `single` repo later covered by
   its owner's listing keeps its sync flag, hash and `on_dirty` but moves
   under the owner (`absorb_duplicates`).
+- **Nothing is deleted unless asked**: `refresh` marks `gone`; `remove`
+  drops entries and deletes a folder only with `--delete` and only when
+  `git status` shows it clean and not ahead. No force.
+- **Removed repos are remembered**, per group, as `removed: Vec<String>`
+  (names). `merge_listing` skips those names, so `refresh` and a re-`add`
+  do not resurrect them; `refresh --removed` lists them as `new` for the
+  picker and puts the unpicked ones back. `ponytail: flat name list, no
+  date or reason, names not paths (unique within an owner); a struct with
+  `removed_at` if anyone asks why a repo was removed, a path key if two
+  groups ever share names.`
 - **Default `sync_mode` is `pull`** (fast-forward clean repos); dirty repos
   go through `on_dirty`, default fetch only. Nothing resets, cleans or
   force-pulls; diverged is reported, not resolved.
