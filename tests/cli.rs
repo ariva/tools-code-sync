@@ -292,6 +292,32 @@ fn ls_lists_the_file_without_git() {
     assert_eq!(lines.len(), 7);
     let one = csync(&home, &ws, &["list", "one"]);
     assert_eq!(one.lines().count(), 6);
+    // sorted by name by default, --asc says so, --desc reverses, --order file keeps the file order
+    let names = |out: String| -> Vec<String> {
+        out.lines()
+            .skip(5)
+            .map(|l| l.split_whitespace().nth(3).unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names(csync(&home, &ws, &["list"])), ["one", "two"]);
+    assert_eq!(names(csync(&home, &ws, &["list", "--asc"])), ["one", "two"]);
+    assert!(
+        !run(&home, &ws, &["list", "--asc", "--desc"])
+            .status
+            .success()
+    );
+    assert_eq!(
+        names(csync(&home, &ws, &["list", "--desc"])),
+        ["two", "one"]
+    );
+    assert_eq!(
+        names(csync(&home, &ws, &["list", "--order", "path", "--desc"])),
+        ["two", "one"]
+    );
+    assert_eq!(
+        names(csync(&home, &ws, &["list", "--order", "file"]))[0],
+        names(csync(&home, &ws, &["ls", "--order", "state"]))[0]
+    );
     let json = csync(&home, &ws, &["--json", "ls"]);
     assert!(
         json.contains("\"workspace\": \"ws\"")

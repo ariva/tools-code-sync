@@ -16,7 +16,8 @@ all  | code-sync init --auth           | +https +ssh
 all  | code-sync init --local --| +--root -local
 all  | code-sync add --| +--mine +--depth +--include-archived +--include-forks +--structure +--yes
 all  | code-sync refresh --| +--removed +--yes
-all  | code-sync list --| +--all-workspaces
+all  | code-sync list --| +--all-workspaces +--order +--asc +--desc
+all  | code-sync list --order         | +name +state +synced +path +url +file
 all  | code-sync ls --| +--all-workspaces
 all  | code-sync l| +list +ls
 all  | code-sync move a --| +--into +--to +--into-workspace +--yes

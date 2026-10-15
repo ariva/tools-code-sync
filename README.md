@@ -72,7 +72,7 @@ code-sync move <NAME|PATH>... --into DIR | --to PATH [--into-workspace NAME] [-y
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
-code-sync list | ls [NAME...] [--all-workspaces]   repos from the file: no., state, last synced, name, path, url
+code-sync list | ls [NAME...] [--all-workspaces] [--order COL] [--asc|--desc]   repos from the file: no., state, last synced, name, path, url
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard

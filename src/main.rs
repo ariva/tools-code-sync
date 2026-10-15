@@ -327,6 +327,15 @@ enum Cmd {
         /// Every registered workspace, one block each
         #[arg(long, conflicts_with = "names")]
         all_workspaces: bool,
+        /// Column to sort by (`file` = the order in the workspace file)
+        #[arg(long, value_enum, default_value_t = Order::Name)]
+        order: Order,
+        /// Sort ascending (the default)
+        #[arg(long, conflicts_with = "desc")]
+        asc: bool,
+        /// Sort descending
+        #[arg(long)]
+        desc: bool,
     },
     /// Show every repo: branch, ahead/behind, local changes, last sync
     Status {
@@ -375,6 +384,16 @@ enum Cmd {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Order {
+    Name,
+    State,
+    Synced,
+    Path,
+    Url,
+    File,
 }
 
 #[derive(Subcommand)]
@@ -448,7 +467,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         None | Some(Cmd::Tui) | Some(Cmd::Select) if cli.json => {
             // no terminal UI in JSON mode: the workspace listing instead
             let ws = open(&global)?;
-            jdata(list_ws(&ws, &[], true)?);
+            jdata(list_ws(&ws, &[], (Order::Name, false), true)?);
             Ok(ok)
         }
         None | Some(Cmd::Tui) | Some(Cmd::Select) => {
@@ -931,10 +950,14 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         Some(Cmd::List {
             names,
             all_workspaces,
+            order,
+            asc: _,
+            desc,
         }) => {
+            let sort = (order, desc);
             if !all_workspaces {
                 let ws = open(&global)?;
-                let v = list_ws(&ws, &names, cli.json)?;
+                let v = list_ws(&ws, &names, sort, cli.json)?;
                 if cli.json {
                     jdata(v);
                 }
@@ -960,7 +983,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 if !cli.json && i > 0 {
                     say!();
                 }
-                all.push(list_ws(&ws, &[], cli.json)?);
+                all.push(list_ws(&ws, &[], sort, cli.json)?);
             }
             if cli.json {
                 jdata(all);
@@ -1789,8 +1812,13 @@ fn completion_target(shell: clap_complete::Shell, bin: &str) -> PathBuf {
 
 /// `list`: header (name, file, root) and the repo table from the file alone. With `json` nothing
 /// is printed and the same data comes back as one object.
-fn list_ws(ws: &Workspace, names: &[String], json: bool) -> Result<serde_json::Value> {
-    let rows: Vec<&Repo> = ws
+fn list_ws(
+    ws: &Workspace,
+    names: &[String],
+    (order, desc): (Order, bool),
+    json: bool,
+) -> Result<serde_json::Value> {
+    let mut rows: Vec<&Repo> = ws
         .repos()
         .filter(|r| names.is_empty() || names.iter().any(|n| n == &r.name || n == &r.path))
         .collect();
@@ -1798,6 +1826,22 @@ fn list_ws(ws: &Workspace, names: &[String], json: bool) -> Result<serde_json::V
         if !rows.iter().any(|r| &r.name == n || &r.path == n) {
             bail!("unknown repo {n:?}");
         }
+    }
+    let key = |r: &Repo| -> String {
+        match order {
+            Order::Name => r.name.to_lowercase(),
+            Order::State => r.state.name().to_string(),
+            Order::Synced => r.updated_at.clone().unwrap_or_default(),
+            Order::Path => r.path.to_lowercase(),
+            Order::Url => r.url.to_lowercase(),
+            Order::File => String::new(),
+        }
+    };
+    if order != Order::File {
+        rows.sort_by_cached_key(|r| key(r)); // stable: ties keep file order
+    }
+    if desc {
+        rows.reverse();
     }
     let name = config::registry_name(&ws.file);
     if json {

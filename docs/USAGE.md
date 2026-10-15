@@ -34,7 +34,8 @@ code-sync                       # dashboard: space toggles sync, s/S sync, P pus
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
-code-sync list                  # the file as a table: no. state last-synced name path url (no git); alias ls
+code-sync list                  # table: no. state last-synced name path url, by name (no git); alias ls
+code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: name state synced path url file
 code-sync list --all-workspaces # same, one block per registered workspace
 code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
 code-sync push                  # repos ahead of upstream, plain push, asks first
