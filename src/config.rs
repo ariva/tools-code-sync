@@ -209,8 +209,11 @@ pub struct Global {
     pub default_workspace: Option<PathBuf>,
 }
 
+/// Schema version written into every file; `update` rewrites older files.
+pub const VERSION: u32 = 1;
+
 fn one() -> u32 {
-    1
+    VERSION
 }
 fn is_false(b: &bool) -> bool {
     !*b
@@ -340,7 +343,7 @@ fn dot() -> String {
 impl Default for WorkspaceFile {
     fn default() -> Self {
         WorkspaceFile {
-            version: 1,
+            version: VERSION,
             root: dot(),
             opts: Opts::default(),
             last_synced: None,
@@ -561,7 +564,7 @@ pub fn load_global() -> Result<Global> {
         load(&p)
     } else {
         Ok(Global {
-            version: 1,
+            version: VERSION,
             ..Global::default()
         })
     }

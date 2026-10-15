@@ -27,6 +27,11 @@ test:
 # everything CI runs
 check: lint test
 
+# completion scripts checked in real bash, zsh and fish (Docker): builds docker/completions/Dockerfile and runs its cases
+test-completions:
+    docker build -f docker/completions/Dockerfile -t code-sync-completions .
+    docker run --rm code-sync-completions
+
 # print the dashboard, settings and detail popups as text (no terminal needed)
 snapshot:
     cargo test --test render_snapshot -- --nocapture
@@ -35,9 +40,10 @@ snapshot:
 run *args:
     cargo run -q -- {{args}}
 
-# install code-sync and csync into ~/.cargo/bin, deps pinned to Cargo.lock; extra flags pass through
+# install code-sync and csync into ~/.cargo/bin (deps pinned to Cargo.lock), then `code-sync update`:
+# settings/workspace files to the current schema, completions for $SHELL; extra flags go to cargo
 install *args:
-    cargo install --path . --force --locked {{args}}
+    cargo install --path . --force --locked {{args}} && code-sync update
 
 # Static x86_64 builds: one file that runs on any x86_64 Linux, no glibc
 # version to match. Needs the musl target once:

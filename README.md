@@ -25,6 +25,18 @@ cargo install tool-code-sync        # installs code-sync and csync
 
 Needs `git` on PATH. `gh` is optional (see Tokens).
 
+After every install or upgrade:
+
+```bash
+code-sync update                     # files to the current schema + completions for $SHELL
+```
+
+It writes completion scripts for both `code-sync` and `csync` to the shell's
+per-user directory (bash `~/.local/share/bash-completion/completions/`, zsh
+`~/.zfunc/` with `fpath=(~/.zfunc $fpath)` before `compinit`, fish
+`~/.config/fish/completions/`); `--shell` picks another shell. To place them
+yourself: `code-sync completions bash|zsh|fish` prints the script.
+
 ## Quick start
 
 ```bash
@@ -59,6 +71,8 @@ code-sync refresh [-y]                        re-list GitHub groups: new repos, 
 code-sync select | tui                        dashboard
 code-sync workspace list | default [PATH|NAME] | default --clear
 code-sync history [-n N]                      last sync runs
+code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
+code-sync completions bash|zsh|fish           completion script to stdout
 ```
 
 Global flags on every command: `-C/--config FILE` (use this workspace file),
@@ -91,6 +105,9 @@ commands), `-q`, `--json`.
   not cloned, no upstream, behind (sync first), nothing to push. Never
   `--force`, no tags, uncommitted changes stay where they are. `-n` lists the
   plan; asks before pushing unless `-y`. Exit code 1 when a push failed.
+- `update`: rewrites the global file only when its `version` is older than
+  the tool's (comments survive otherwise), rewrites every registered
+  workspace file, then writes the completion scripts. Safe to rerun.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
@@ -128,7 +145,7 @@ Two kinds of file, TOML by default. JSON works too (`init --format json`,
 or `defaults.format` in the global file); the extension decides and a file
 is written back in the format it was read from. The global file is yours
 (comments survive because the tool rewrites it only on `init`, `workspace
-default` and the dashboard's format switch); workspace files are the tool's
+default`, the dashboard's format switch and an `update` to a newer schema); workspace files are the tool's
 (rewritten after every synced repo).
 
 Precedence, highest first: command-line flags, workspace file, global
@@ -245,10 +262,11 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (23 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (24 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
+just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text
-just --list     # build, release, install, release-static (musl), release-aarch64 (cross)
+just --list     # build, release, install (cargo install + code-sync update), release-static (musl), release-aarch64 (cross)
 ```
 
 Without `just`: `cargo test`, `cargo clippy --all-targets`.

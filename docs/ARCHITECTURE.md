@@ -14,7 +14,7 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone), `repo_path()` from `structure` |
 | `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
-| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`; inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/main.rs` | clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `offer_clone` shared tail), `refresh`, `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table, detail popup, dirty prompt popup |
@@ -67,7 +67,14 @@ others continue.
   fields are omitted in both formats. TOML everywhere by default (decision 8;
   JSON via `--format json` / `defaults.format`). The `toml` crate drops
   comments on save; `toml_edit` was not added because the global file is
-  rewritten only by `init`, `workspace default` and the TUI format switch.
+  rewritten only by `init`, `workspace default`, the TUI format switch and
+  `update` when the schema moved on.
+- **Schema version**: `config::VERSION` (1) is written into every file and
+  read back with a serde default. `update` is the one migration entry point
+  (`just install` runs it after `cargo install`, like psm); today it only
+  re-saves files, so new keys get their defaults. `ponytail: no per-version
+  steps yet; a `match` on the old version goes into the update handler when a
+  key changes meaning.`
 - **Workspace files live in the global dir** (`~/.config/code-sync/workspaces/<folder>.toml`,
   `-2`, `-3` suffix when another folder of that name is registered, `root` absolute) unless `init --local` puts `code-sync.toml` in the folder
   (`root = "."`). The registry (`workspaces`, `default_workspace`) holds file
@@ -91,6 +98,16 @@ others continue.
   setup wizard, macOS app, Finder badges, launchd monitor, `reset`, provider
   trait. GitLab is a later `gitlab.rs` next to `github.rs`; `Kind` already
   has room.
+
+## Checks outside cargo
+
+`docker/completions/` builds both binaries in a `rust` image and runs the
+generated bash, zsh and fish scripts in the real shells against
+`cases.txt` (`just test-completions`); `docker/README.md` has the
+mechanics. `tests/cli.rs` keeps textual anchors on the scripts so the
+usual `cargo test` catches a renamed command without Docker. Static
+scripts only: repo and workspace names are not completed (`ponytail:`
+clap_complete's dynamic mode if wanted).
 
 ## Relation to git-same
 

@@ -1,7 +1,7 @@
 // `code-sync` / `csync`: CLI entry. Resolves the workspace, dispatches commands.
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use code_sync::config::{
     self, Auth, Format, Global, Kind, OnDirty, Repo, State, SyncMode, Workspace,
 };
@@ -148,6 +148,17 @@ enum Cmd {
     Workspace {
         #[command(subcommand)]
         cmd: WsCmd,
+    },
+    /// Shell completion script to stdout (bash, zsh, fish); named after the binary you run it from
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+    /// After install or upgrade: files to the current schema, completions for code-sync and csync
+    Update {
+        /// Shell to write completions for (default: $SHELL)
+        #[arg(long, value_enum)]
+        shell: Option<clap_complete::Shell>,
     },
     /// Last sync runs
     History {
@@ -482,6 +493,74 @@ fn real_main() -> Result<std::process::ExitCode> {
             match &global.default_workspace {
                 Some(d) => println!("{}", d.display()),
                 None => println!("(no default workspace)"),
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Completions { shell }) => {
+            // `csync completions bash` completes `csync`: the script is named after argv[0].
+            let bin = std::env::args()
+                .next()
+                .and_then(|a| {
+                    Path::new(&a)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().to_string())
+                })
+                .unwrap_or_else(|| "code-sync".into());
+            print!("{}", completion_script(shell, &bin));
+            Ok(ok)
+        }
+        Some(Cmd::Update { shell }) => {
+            let p = config::global_path();
+            if !p.is_file() {
+                println!(
+                    "settings: none ({}); run `code-sync init` first",
+                    p.display()
+                );
+            } else if global.version < config::VERSION {
+                let mut g = global.clone();
+                g.version = config::VERSION;
+                config::save_global(&g)?;
+                println!("settings: upgraded to version {}", config::VERSION);
+            } else {
+                println!("settings: up to date");
+            }
+            // ponytail: no per-version migration steps yet; serde defaults fill new keys.
+            // Add a `match version` here when a key changes meaning.
+            for entry in &global.workspaces {
+                let Some(file) = config::registry_file(entry) else {
+                    continue;
+                };
+                match Workspace::load(&file) {
+                    Ok(mut ws) => {
+                        ws.data.version = config::VERSION;
+                        ws.save()?;
+                        println!("workspace {}: ok", file.display());
+                    }
+                    Err(e) => println!("workspace {}: skipped: {e:#}", file.display()),
+                }
+            }
+            use clap_complete::Shell;
+            match shell.or_else(Shell::from_env) {
+                Some(sh @ (Shell::Bash | Shell::Zsh | Shell::Fish)) => {
+                    for bin in ["code-sync", "csync"] {
+                        let target = completion_target(sh, bin);
+                        if let Some(d) = target.parent() {
+                            std::fs::create_dir_all(d)?;
+                        }
+                        std::fs::write(&target, completion_script(sh, bin))
+                            .with_context(|| format!("write {}", target.display()))?;
+                        println!("completions: {}", target.display());
+                    }
+                    if sh == Shell::Zsh {
+                        println!(
+                            "  (needs `fpath=(~/.zfunc $fpath)` before `compinit` in ~/.zshrc)"
+                        );
+                    }
+                    println!("open a new shell to pick the completions up");
+                }
+                _ => println!(
+                    "completions: unknown shell; run `code-sync completions <bash|zsh|fish>` by hand"
+                ),
             }
             Ok(ok)
         }
@@ -1018,4 +1097,65 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Completion script for `bin` (`code-sync` or `csync`) in `shell`.
+/// ponytail: static scripts, so repo and workspace names are not completed;
+/// clap_complete's dynamic mode if that is ever missed.
+fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
+    let mut buf = Vec::new();
+    clap_complete::generate(shell, &mut Cli::command(), bin.to_string(), &mut buf);
+    let mut script = String::from_utf8(buf).expect("clap_complete writes UTF-8");
+    if bin.contains('-') {
+        // clap_complete 4.6 (bash) writes the detected command as `code__sync__subcmd__init`
+        // but labels its case as `code__subcmd__sync__subcmd__init`: no options after a
+        // subcommand. Make the labels match the detection.
+        script = script.replace(&bin.replace('-', "__subcmd__"), &bin.replace('-', "__"));
+    }
+    if shell == clap_complete::Shell::Zsh {
+        // `*::names` stops zsh from offering options once a name is typed
+        // (`code-sync sync repo --<TAB>` shows nothing); `*:names` keeps them.
+        script = script.replace("\n'*::", "\n'*:");
+    }
+    if shell == clap_complete::Shell::Fish {
+        // clap_complete's fish script has no values for positionals (`completions <TAB>`
+        // lists files). One line per enum positional, offered only right after the command.
+        // ponytail: counts words, so a global flag before the command shifts it.
+        let f = bin.replace('-', "_");
+        for sc in Cli::command().get_subcommands() {
+            for a in sc.get_positionals() {
+                let vals: Vec<String> = a
+                    .get_possible_values()
+                    .iter()
+                    .map(|v| v.get_name().to_string())
+                    .collect();
+                if !vals.is_empty() {
+                    script.push_str(&format!(
+                        "complete -c {bin} -n \"__fish_{f}_using_subcommand {}; and test (count (commandline -opc)) -eq 2\" -f -a \"{}\"\n",
+                        sc.get_name(),
+                        vals.join(" ")
+                    ));
+                }
+            }
+        }
+    }
+    script
+}
+
+/// Where `update` puts the completion script: the standard per-user directory of each shell.
+fn completion_target(shell: clap_complete::Shell, bin: &str) -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let xdg = |var: &str, dflt: &str| match std::env::var_os(var) {
+        Some(v) if !v.is_empty() => PathBuf::from(v),
+        _ => home.join(dflt),
+    };
+    match shell {
+        clap_complete::Shell::Bash => xdg("XDG_DATA_HOME", ".local/share")
+            .join("bash-completion/completions")
+            .join(bin),
+        clap_complete::Shell::Zsh => home.join(".zfunc").join(format!("_{bin}")),
+        _ => xdg("XDG_CONFIG_HOME", ".config")
+            .join("fish/completions")
+            .join(format!("{bin}.fish")),
+    }
 }

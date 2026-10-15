@@ -20,6 +20,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
 inquire = "0.9"
 jiff = "0.2"
 ratatui = "0.30"

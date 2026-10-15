@@ -149,3 +149,96 @@ fn init_local_is_found_by_walking_up() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("no workspace"));
 }
+
+#[test]
+fn completions_name_the_binary_and_cover_the_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let bash = csync(home.path(), home.path(), &["completions", "bash"]);
+    for w in [
+        "init",
+        "add",
+        "push",
+        "sync",
+        "status",
+        "refresh",
+        "workspace",
+        "history",
+        "completions",
+        "--local",
+        "--fetch-only",
+        "--no-fetch",
+        "--include-forks",
+        "--clear",
+    ] {
+        assert!(bash.contains(w), "bash script lacks {w:?}");
+    }
+    assert!(bash.contains("complete -F _code__sync"), "{bash}");
+    let zsh = csync(home.path(), home.path(), &["completions", "zsh"]);
+    assert!(
+        zsh.contains("#compdef code-sync")
+            && zsh.contains("json toml")
+            && zsh.contains("\n'*:names")
+            && !zsh.contains("'*::"),
+        "{zsh}"
+    );
+    let fish = csync(home.path(), home.path(), &["completions", "fish"]);
+    assert!(
+        fish.contains("complete -c code-sync")
+            && fish.contains("https")
+            && fish.contains("using_subcommand completions; and test (count (commandline -opc)) -eq 2\" -f -a \"bash"),
+        "{fish}"
+    );
+    // the short binary gets its own name
+    let out = Command::new(env!("CARGO_BIN_EXE_csync"))
+        .args(["completions", "bash"])
+        .output()
+        .unwrap();
+    let csync_bash = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        csync_bash.contains("complete -F _csync") && !csync_bash.contains("_code__sync"),
+        "{csync_bash}"
+    );
+}
+
+#[test]
+fn update_migrates_files_and_writes_completions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let ws = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws).unwrap();
+    csync(&home, &ws, &["init"]);
+    let out = csync(&home, &ws, &["update", "--shell", "fish"]);
+    assert!(
+        out.contains("settings: up to date") && out.contains("ws.toml: ok"),
+        "{out}"
+    );
+    for bin in ["code-sync", "csync"] {
+        let f = home.join(format!(".config/fish/completions/{bin}.fish"));
+        let s = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            s.contains(&format!("complete -c {bin} ")),
+            "{}",
+            f.display()
+        );
+    }
+    // shell from $SHELL, zsh goes to ~/.zfunc
+    let out = Command::new(env!("CARGO_BIN_EXE_code-sync"))
+        .args(["update"])
+        .current_dir(&ws)
+        .env("HOME", &home)
+        .env("SHELL", "/usr/bin/zsh")
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(home.join(".zfunc/_csync").is_file());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("compinit"));
+    // an older file is rewritten with the current version
+    let f = home.join(".config/code-sync/workspaces/ws.toml");
+    let s = std::fs::read_to_string(&f)
+        .unwrap()
+        .replace("version = 1", "version = 0");
+    std::fs::write(&f, s).unwrap();
+    csync(&home, &ws, &["update", "--shell", "fish"]);
+    assert!(std::fs::read_to_string(&f).unwrap().contains("version = 1"));
+}

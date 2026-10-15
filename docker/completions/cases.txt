@@ -1,0 +1,44 @@
+# shell | command line, cursor at its end (a space before the bar = complete the next word) | expectations
+# shell: all, or a comma list of bash, zsh, fish. Expectations: +word must
+# be offered, -word must not be. zsh and fish offer options only once a
+# dash is typed, so option expectations end the line with `--`.
+# The first word picks the binary: code-sync or csync (same program, own scripts).
+# Blank lines and # are skipped.
+all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update
+all  | code-sync sy| +sync -status
+all  | code-sync st| +status -sync
+all  | code-sync --| +--config +--workspace +--verbose +--quiet +--json
+
+# init / add: where config lives, what gets synced
+all  | code-sync init --| +--local +--name +--no-default +--root +--auth +--format
+all  | code-sync init --format         | +toml +json
+all  | code-sync init --auth           | +https +ssh
+all  | code-sync init --local --| +--root -local
+all  | code-sync add --| +--mine +--depth +--include-archived +--include-forks +--yes
+all  | code-sync add x --| +--depth +--yes
+
+# the daily commands
+all  | code-sync sync --| +--all +--fetch-only +--pull +--dry-run +--concurrency +--refresh +--yes
+all  | code-sync sync a b --| +--fetch-only
+all  | code-sync push --| +--all +--dry-run +--no-fetch +--yes
+all  | code-sync status --| +--fetch +--uncommitted +--behind
+all  | code-sync refresh --| +--yes
+bash | code-sync history -| +-n
+all  | code-sync select --| +--help
+all  | code-sync tui --| +--help
+
+# workspace registry and completions themselves
+all  | code-sync workspace             | +list +default
+all  | code-sync workspace de| +default -list
+all  | code-sync workspace default --| +--clear
+all  | code-sync workspace list --| +--help
+all  | code-sync completions           | +bash +zsh +fish
+# clap's bash script offers a subcommand's words at every position, so this is zsh/fish only
+zsh,fish | code-sync completions bash  | -bash -zsh
+all  | code-sync update --| +--shell
+all  | csync update --shell           | +bash +zsh +fish
+
+# the short name is its own script
+all  | csync                           | +init +add +sync +push
+all  | csync sync --| +--fetch-only +--pull
+all  | csync init --format             | +toml +json
