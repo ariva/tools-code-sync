@@ -162,7 +162,7 @@ impl Opts {
         Opts {
             format: Some(Format::Toml),
             auth: Some(Auth::Https),
-            structure: Some("{owner}/{repo}".into()),
+            structure: Some("{owner}/{kind}/{repo}".into()),
             concurrency: Some(4),
             sync_mode: Some(SyncMode::Pull),
             on_dirty: Some(OnDirty::Fetch),
@@ -178,7 +178,7 @@ impl Opts {
         self.auth.unwrap_or_default()
     }
     pub fn structure(&self) -> &str {
-        self.structure.as_deref().unwrap_or("{owner}/{repo}")
+        self.structure.as_deref().unwrap_or("{owner}/{kind}/{repo}")
     }
     pub fn concurrency(&self) -> usize {
         self.concurrency.unwrap_or(4).clamp(1, 32)

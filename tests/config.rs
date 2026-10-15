@@ -59,7 +59,7 @@ fn precedence_flags_workspace_global_builtin() {
     assert_eq!(o.concurrency(), 2, "workspace over global");
     assert_eq!(o.auth(), Auth::Ssh, "global over builtin");
     assert_eq!(o.sync_mode(), SyncMode::Pull, "builtin");
-    assert_eq!(o.structure(), "{owner}/{repo}");
+    assert_eq!(o.structure(), "{owner}/{kind}/{repo}");
     assert_eq!(
         Opts {
             concurrency: Some(99),

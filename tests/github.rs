@@ -98,3 +98,15 @@ fn fixture_filters_and_merge() {
     assert!(!g.repos[2].sync, "new repos off until picked");
     assert_eq!(g.repos[2].path, "ariva/brand-new");
 }
+
+#[test]
+fn repo_path_puts_forks_and_archived_in_subfolders() {
+    let st = "{owner}/{kind}/{repo}";
+    assert_eq!(repo_path(st, "h", "o", "r", false, false), "o/r");
+    assert_eq!(repo_path(st, "h", "o", "r", false, true), "o/forks/r");
+    assert_eq!(repo_path(st, "h", "o", "r", true, true), "o/archived/r");
+    assert_eq!(
+        repo_path("{host}/{owner}/{repo}", "h", "o", "r", true, true),
+        "h/o/r"
+    );
+}

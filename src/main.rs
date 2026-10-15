@@ -706,7 +706,8 @@ fn init_url(
 ) -> Result<Vec<String>> {
     let t = github::parse_url(url)?;
     if let Some(repo) = &t.repo {
-        let path = github::repo_path(opts.structure(), &t.host, &t.owner, repo);
+        // ponytail: a single repo is not listed, so it never lands in forks/ or archived/.
+        let path = github::repo_path(opts.structure(), &t.host, &t.owner, repo, false, false);
         let g = ws.group_mut(&t.https_url(), Kind::Single);
         if g.repos.iter().any(|r| r.name == *repo) {
             return Ok(vec![]);

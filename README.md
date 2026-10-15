@@ -92,7 +92,9 @@ commands), `-q`, `--json`.
   path. `--mine` adds your own repos and orgs (token needed, picker for orgs).
   Known repos keep their fields; a single repo later covered by its owner's
   listing is folded into that group. Archived repos and forks are listed only
-  with the flags. Without `-y` on a terminal it asks before cloning;
+  with the flags and land in `<owner>/archived/` and `<owner>/forks/`
+  (`{kind}` in `structure`; a repo archived later keeps its folder, only the
+  flag changes). Without `-y` on a terminal it asks before cloning;
   non-interactive runs clone.
 - `sync`: default covers repos with `sync: true`; names or paths select
   explicitly; `--all` includes switched-off repos. `-n` prints the plan
@@ -163,7 +165,7 @@ default_workspace = "/home/me/.config/code-sync/workspaces/src.toml"   # when cw
 [defaults]
 format = "toml"               # format of new workspace files
 auth = "https"                # or "ssh"
-structure = "{owner}/{repo}"  # clone path; placeholders {host} {owner} {repo}
+structure = "{owner}/{kind}/{repo}"  # clone path; {host} {owner} {repo} {kind} = archived | forks | nothing
 concurrency = 4               # 1..32
 sync_mode = "pull"            # "pull": fast-forward clean repos; "fetch": never move a branch
 on_dirty = "fetch"            # default answer for dirty repos: fetch | stash | skip
@@ -262,7 +264,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (24 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (25 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

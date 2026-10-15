@@ -223,12 +223,32 @@ pub fn list_mine(token: &str, f: Filters) -> Result<Vec<ApiRepo>> {
     Ok(apply_filters(repos, f))
 }
 
-/// `{host}/{owner}/{repo}` placeholders.
-pub fn repo_path(structure: &str, host: &str, owner: &str, repo: &str) -> String {
+/// `{host}` `{owner}` `{repo}` placeholders, plus `{kind}`: `archived`, `forks` or nothing
+/// for a plain repo (its empty segment collapses, so `{owner}/{kind}/{repo}` is `owner/repo`).
+pub fn repo_path(
+    structure: &str,
+    host: &str,
+    owner: &str,
+    repo: &str,
+    archived: bool,
+    fork: bool,
+) -> String {
+    let kind = if archived {
+        "archived"
+    } else if fork {
+        "forks"
+    } else {
+        ""
+    };
     structure
         .replace("{host}", host)
         .replace("{owner}", owner)
         .replace("{repo}", repo)
+        .replace("{kind}", kind)
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Merge an API listing into a group: new repos appended (`sync` as given, state `new`),
@@ -267,7 +287,14 @@ pub fn merge_listing(
                 }
             }
             None => {
-                let path = repo_path(structure, "github.com", &a.owner.login, &a.name);
+                let path = repo_path(
+                    structure,
+                    "github.com",
+                    &a.owner.login,
+                    &a.name,
+                    a.archived,
+                    a.fork,
+                );
                 let mut r = Repo::new(&a.name, &a.html_url, &path);
                 r.ssh_url = Some(a.ssh_url.clone());
                 r.sync = sync_new;
