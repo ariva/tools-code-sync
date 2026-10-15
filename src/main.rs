@@ -33,6 +33,9 @@ struct Cli {
     /// Machine-readable output
     #[arg(long, global = true)]
     json: bool,
+    /// Show what sync / push / add / remove / refresh would do, change nothing
+    #[arg(long, global = true)]
+    dry: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -101,9 +104,6 @@ enum Cmd {
         /// Also delete the clone folder; only clean folders not ahead of upstream
         #[arg(long)]
         delete: bool,
-        /// Print the plan and exit
-        #[arg(short = 'n', long)]
-        dry_run: bool,
         /// No confirmation
         #[arg(short, long)]
         yes: bool,
@@ -121,9 +121,6 @@ enum Cmd {
         /// Fast-forward clean repos even if the workspace says fetch
         #[arg(long)]
         pull: bool,
-        /// Print the plan and exit
-        #[arg(short = 'n', long)]
-        dry_run: bool,
         /// Parallel repos (1..32)
         #[arg(short, long)]
         concurrency: Option<usize>,
@@ -141,9 +138,6 @@ enum Cmd {
         /// Include repos with sync=false
         #[arg(long)]
         all: bool,
-        /// Print what would be pushed and exit
-        #[arg(short = 'n', long)]
-        dry_run: bool,
         /// Trust the local ahead/behind counts (no git fetch first)
         #[arg(long)]
         no_fetch: bool,
@@ -247,7 +241,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                 }
                 Err(e) => return Err(e),
             };
-            tui::run(ws, global)?;
+            tui::run(ws, global, cli.dry)?;
             Ok(ok)
         }
         Some(Cmd::Init {
@@ -376,6 +370,12 @@ fn real_main() -> Result<std::process::ExitCode> {
             for t in &targets {
                 new.extend(add_target(&mut ws, t, &opts, filters, depth, &cwd)?);
             }
+            if cli.dry {
+                for r in ws.repos().filter(|r| new.contains(&r.name)) {
+                    println!("{:<6} {:<40} {}", "add", r.name, r.path);
+                }
+                return Ok(ok);
+            }
             ws.save()?;
             if !cli.quiet {
                 report_count(&ws, new.len());
@@ -389,9 +389,9 @@ fn real_main() -> Result<std::process::ExitCode> {
             gone,
             group,
             delete,
-            dry_run,
             yes,
         }) => {
+            let dry_run = cli.dry;
             let mut ws = open(&global)?;
             if names.is_empty() && !forks && !archived && !gone {
                 bail!("nothing selected: give repo names, or --forks / --archived / --gone");
@@ -484,14 +484,13 @@ fn real_main() -> Result<std::process::ExitCode> {
             all,
             fetch_only,
             pull,
-            dry_run,
             concurrency,
             refresh,
             yes,
         }) => {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
-            if refresh {
+            if refresh && !cli.dry {
                 let new = do_refresh(&mut ws, &opts, yes, false)?;
                 ws.save()?;
                 if !cli.quiet && !new.is_empty() {
@@ -512,7 +511,7 @@ fn real_main() -> Result<std::process::ExitCode> {
                 all,
                 mode,
                 concurrency,
-                dry_run,
+                cli.dry,
                 yes,
                 cli.quiet,
                 cli.json,
@@ -521,10 +520,10 @@ fn real_main() -> Result<std::process::ExitCode> {
         Some(Cmd::Push {
             names,
             all,
-            dry_run,
             no_fetch,
             yes,
         }) => {
+            let dry_run = cli.dry;
             let ws = open(&global)?;
             let selected = sync::select(&ws, &names, all);
             for n in &names {
@@ -584,8 +583,18 @@ fn real_main() -> Result<std::process::ExitCode> {
         Some(Cmd::Refresh { removed, yes }) => {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
-            let new = do_refresh(&mut ws, &opts, yes, removed)?;
-            ws.save()?;
+            let new = do_refresh(&mut ws, &opts, yes || cli.dry, removed)?;
+            if cli.dry {
+                for r in ws.repos() {
+                    if new.contains(&r.name) {
+                        println!("{:<6} {:<40} {}", "new", r.name, r.path);
+                    } else if r.state == State::Gone {
+                        println!("{:<6} {:<40} {}", "gone", r.name, r.path);
+                    }
+                }
+            } else {
+                ws.save()?;
+            }
             if !cli.quiet {
                 let hidden: usize = ws.data.groups.iter().map(|g| g.removed.len()).sum();
                 println!(
@@ -593,6 +602,9 @@ fn real_main() -> Result<std::process::ExitCode> {
                     new.len(),
                     ws.repos().filter(|r| r.state == State::Gone).count()
                 );
+            }
+            if cli.dry {
+                return Ok(ok);
             }
             if yes && !new.is_empty() {
                 return run_sync(

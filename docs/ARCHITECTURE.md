@@ -98,6 +98,11 @@ others continue.
 - **Default `sync_mode` is `pull`** (fast-forward clean repos); dirty repos
   go through `on_dirty`, default fetch only. Nothing resets, cleans or
   force-pulls; diverged is reported, not resolved.
+- **One global `--dry`** instead of a `-n` per command: every planning
+  command (`sync`, `push`, `remove`) prints its plan and returns before
+  acting; `add` and `refresh` run their listing on the in-memory workspace
+  and skip the save, picker and clone. `ponytail: init, update and workspace
+  default ignore it; they print what they write anyway.`
 - **TUI is a reducer**: `app.rs` has no terminal code; `mod.rs` maps
   crossterm keys to `Key` and draws. Tests feed `Msg`/`Key` and read state,
   or render into `TestBackend`. `ponytail: one match over Key per screen in
@@ -123,7 +128,7 @@ clap_complete's dynamic mode if wanted).
 
 Shape borrowed from [git-same](https://github.com/zaai-com/git-same) (MIT):
 workspace marker found by walking up, global defaults + workspace overrides,
-plan-then-act with `--dry-run`, fetch/pull modes with ff-only, skip-dirty
+plan-then-act with a dry run, fetch/pull modes with ff-only, skip-dirty
 semantics, `status -b --porcelain` parsing, parallel sync, the dashboard /
 progress / settings / workspaces screens. Nothing was copied; the pieces
 were re-implemented from reading. The feature-by-feature comparison is in

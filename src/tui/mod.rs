@@ -20,8 +20,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::config::{Global, Workspace};
 pub use app::{App, Key, Msg, Screen};
 
-pub fn run(ws: Workspace, global: Global) -> Result<()> {
+pub fn run(ws: Workspace, global: Global, dry: bool) -> Result<()> {
     let mut app = App::new(ws, global);
+    app.dry_run = dry;
     let mut term = ratatui::init(); // installs a panic hook that restores the terminal
     let res = event_loop(&mut term, &mut app);
     ratatui::restore();

@@ -94,14 +94,15 @@ smoke:
     (cd upstream && git checkout -q -b main && echo one > a.txt && git add . && git commit -qm one && git push -q -u origin main)
     mkdir ws && git clone -q remote.git ws/clone 2>/dev/null
     "$bin" init --root ws
+    "$bin" --dry add ws/clone | grep -q '^add '
     "$bin" add ws/clone --yes </dev/null
     (cd upstream && echo two > b.txt && git add . && git commit -qm two && git push -q)
     "$bin" sync
     echo dirty > ws/clone/a.txt
     "$bin" sync </dev/null
     grep -q 'on_dirty = "fetch"' home/.config/code-sync/workspaces/ws.toml
-    "$bin" sync -n --fetch-only && "$bin" status && "$bin" history && "$bin" workspace list
+    "$bin" --dry sync --fetch-only && "$bin" status && "$bin" history && "$bin" workspace list
     (cd ws/clone && git commit -qam local)
-    "$bin" push -n | grep -q '^push '
+    "$bin" --dry push | grep -q '^push '
     "$bin" push --yes | grep -q 'pushed 1 commits'
     echo "smoke ok"

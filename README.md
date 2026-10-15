@@ -49,6 +49,7 @@ code-sync remove --forks --group https://github.com/ariva --delete   # drop the 
 code-sync                                        # dashboard
 code-sync sync                                   # later: get the latest code
 code-sync status                                 # no network: branch, ahead/behind, changes
+code-sync --dry sync                             # the plan only; --dry works for push, add, remove, refresh too
 ```
 
 `init` writes `~/.config/code-sync/settings.toml` (once) and
@@ -65,9 +66,9 @@ code-sync                                     dashboard (TUI) in the current wor
 code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
-code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-n] [-y]
-code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-n] [-c N] [--refresh] [-y]
-code-sync push [NAME...] [--all] [-n] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
+code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-y]
+code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
+code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
@@ -79,7 +80,14 @@ code-sync completions bash|zsh|fish           completion script to stdout
 
 Global flags on every command: `-C/--config FILE` (use this workspace file),
 `-w/--workspace PATH|NAME` (a registered workspace), `-v` (echo git
-commands), `-q`, `--json`.
+commands), `-q`, `--json`, `--dry`.
+
+`--dry` goes before the command and changes nothing: `sync` prints its plan
+(`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason), `push` and
+`remove` theirs, `add` lists the repos it would record (`add NAME PATH`,
+listing or folder scan still runs, no clone), `refresh` lists `new` / `gone`
+without touching the file or asking. Without a command it opens the
+dashboard with its dry-run setting on. Other commands ignore it.
 
 - `init`: creates the global settings file if missing, then a workspace for
   the current folder (`--root DIR` for another) and makes it the default.
@@ -111,16 +119,15 @@ commands), `-q`, `--json`.
   `removed` list, so listings skip it until `refresh --removed` offers it
   again. `-n` prints the plan; asks unless `-y`.
 - `sync`: default covers repos with `sync: true`; names or paths select
-  explicitly; `--all` includes switched-off repos. `-n` prints the plan
-  (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason). The
+  explicitly; `--all` includes switched-off repos. The
   workspace file is saved after every repo, so Ctrl-C keeps progress. Exit
   code 1 when any repo errored.
 - `push`: the only command that writes to a remote. Fetches first (skip
   with `--no-fetch`), then plain `git push` for every selected repo whose
   branch is ahead of its upstream and not behind it. Skipped with a reason:
   not cloned, no upstream, behind (sync first), nothing to push. Never
-  `--force`, no tags, uncommitted changes stay where they are. `-n` lists the
-  plan; asks before pushing unless `-y`. Exit code 1 when a push failed.
+  `--force`, no tags, uncommitted changes stay where they are. Asks before
+  pushing unless `-y`. Exit code 1 when a push failed.
 - `update`: rewrites the global file only when its `version` is older than
   the tool's (comments survive otherwise), rewrites every registered
   workspace file, then writes the completion scripts. Safe to rerun.
@@ -282,7 +289,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (26 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (27 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

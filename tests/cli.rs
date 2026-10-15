@@ -242,3 +242,27 @@ fn update_migrates_files_and_writes_completions() {
     csync(&home, &ws, &["update", "--shell", "fish"]);
     assert!(std::fs::read_to_string(&f).unwrap().contains("version = 1"));
 }
+
+#[test]
+fn dry_add_and_sync_change_nothing() {
+    let (tmp, home, ws, _bare) = setup();
+    csync(&home, &ws, &["init"]);
+    let file = home.join(".config/code-sync/workspaces/ws.toml");
+    let before = std::fs::read_to_string(&file).unwrap();
+    let out = csync(&home, &ws, &["--dry", "add", "one", "two"]);
+    assert!(
+        out.contains("add    one") && out.contains("add    two"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        before,
+        "dry add saved"
+    );
+    csync(&home, &ws, &["add", "one", "--yes"]);
+    let out = csync(&home, &ws, &["--dry", "sync"]);
+    assert!(out.starts_with("pull") || out.starts_with("fetch"), "{out}");
+    let out = run(&home, &ws, &["sync", "-n"]);
+    assert!(!out.status.success(), "-n is gone");
+    drop(tmp);
+}
