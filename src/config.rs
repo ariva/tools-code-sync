@@ -255,6 +255,15 @@ pub struct Repo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_dirty: Option<OnDirty>,
     pub path: String,
+    /// Your own short handle; accepted wherever a name or path is (`sync`, `move`, `list`...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    /// Your own label; `list` sorts by it first and the label selects every repo in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// `description.short` was set by hand: `refresh` leaves it alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub description_custom: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -291,6 +300,9 @@ impl Repo {
             sync: true,
             on_dirty: None,
             path: path.into(),
+            nickname: None,
+            group: None,
+            description_custom: false,
             default_branch: None,
             archived: false,
             fork: false,
@@ -301,6 +313,18 @@ impl Repo {
             error: None,
             description: Description::default(),
         }
+    }
+    /// The name the owner lists this repo under: the last segment of its URL. This is what the
+    /// group's `removed` list holds, so `set --name` never affects it.
+    pub fn upstream_name(&self) -> String {
+        self.url
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.name)
+            .to_string()
     }
     pub fn hash8(&self) -> &str {
         self.update_hash
@@ -413,6 +437,34 @@ impl Workspace {
             .clone()
             .over(&global.defaults)
             .over(&Opts::builtin())
+    }
+    /// The repo a word on the command line means: by name first, then nickname, then path.
+    pub fn find_repo(&self, n: &str) -> Option<&Repo> {
+        self.repos()
+            .find(|r| r.name == n)
+            .or_else(|| self.repos().find(|r| r.nickname.as_deref() == Some(n)))
+            .or_else(|| self.repos().find(|r| r.path == n))
+    }
+    /// Paths of the repos the words mean: `find_repo` each, else a group label (every repo
+    /// in it); an unknown word is an error.
+    pub fn resolve_repos(&self, names: &[String]) -> Result<Vec<String>> {
+        let mut out = vec![];
+        for n in names {
+            if let Some(r) = self.find_repo(n) {
+                out.push(r.path.clone());
+                continue;
+            }
+            let in_group: Vec<String> = self
+                .repos()
+                .filter(|r| r.group.as_deref() == Some(n))
+                .map(|r| r.path.clone())
+                .collect();
+            if in_group.is_empty() {
+                bail!("unknown repo or group {n:?}");
+            }
+            out.extend(in_group);
+        }
+        Ok(out)
     }
     pub fn repos(&self) -> impl Iterator<Item = &Repo> {
         self.data.groups.iter().flat_map(|g| g.repos.iter())

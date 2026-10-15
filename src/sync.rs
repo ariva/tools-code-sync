@@ -79,13 +79,16 @@ pub enum SyncEvent {
 }
 
 /// Which repos a `sync` invocation covers.
+/// Repos to work on: every word resolved by name, then nickname, then path (unknown words are
+/// simply not matched; callers check with `resolve_repos`); no words = the `sync: true` ones.
 pub fn select<'a>(ws: &'a Workspace, names: &[String], all: bool) -> Vec<&'a Repo> {
+    let keys: Vec<String> = ws.resolve_repos(names).unwrap_or_default();
     ws.repos()
         .filter(|r| {
             if names.is_empty() {
                 all || r.sync
             } else {
-                names.iter().any(|n| n == &r.name || n == &r.path)
+                keys.contains(&r.path)
             }
         })
         .collect()
@@ -510,8 +513,13 @@ pub fn remove(ws: &mut Workspace, plan: &[RemovePlanned]) -> Result<(usize, usiz
     }
     for g in &mut ws.data.groups {
         for r in g.repos.iter().filter(|r| gone.contains(&r.path)) {
-            if !g.removed.contains(&r.name) {
-                g.removed.push(r.name.clone());
+            let up = if g.kind.is_listed() {
+                r.upstream_name() // what the owner lists it as, whatever `set --name` did
+            } else {
+                r.name.clone()
+            };
+            if !g.removed.contains(&up) {
+                g.removed.push(up);
             }
         }
         g.repos.retain(|r| !gone.contains(&r.path));
@@ -613,8 +621,13 @@ pub fn move_repos(
                 for g in &mut ws.data.groups {
                     if let Some(i) = g.repos.iter().position(|r| r.path == p.from) {
                         let mut r = g.repos.remove(i);
-                        if !g.removed.contains(&r.name) {
-                            g.removed.push(r.name.clone());
+                        let up = if g.kind.is_listed() {
+                            r.upstream_name() // what the owner lists it as, whatever `set --name` did
+                        } else {
+                            r.name.clone()
+                        };
+                        if !g.removed.contains(&up) {
+                            g.removed.push(up);
                         }
                         r.path = p.to.clone();
                         let url = r.url.clone();

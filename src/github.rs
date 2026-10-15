@@ -264,14 +264,21 @@ pub fn merge_listing(
     let mut new = vec![];
     for a in listed {
         let short = a.description.clone().unwrap_or_default();
-        match group.repos.iter_mut().find(|r| r.name == a.name) {
+        // by URL, so a repo renamed with `set --name` is still the same repo
+        match group
+            .repos
+            .iter_mut()
+            .find(|r| r.url.eq_ignore_ascii_case(&a.html_url) || r.name == a.name)
+        {
             Some(r) => {
                 r.pushed_at = a.pushed_at.clone();
                 r.archived = a.archived;
                 r.fork = a.fork;
                 r.default_branch = a.default_branch.clone();
                 r.ssh_url = Some(a.ssh_url.clone());
-                r.description.short = short;
+                if !r.description_custom {
+                    r.description.short = short;
+                }
                 if r.state == State::Gone {
                     r.state = if r.update_hash.is_some() {
                         State::NeedsUpdate
@@ -310,7 +317,10 @@ pub fn merge_listing(
         }
     }
     for r in &mut group.repos {
-        if !listed.iter().any(|a| a.name == r.name) {
+        if !listed
+            .iter()
+            .any(|a| r.url.eq_ignore_ascii_case(&a.html_url) || a.name == r.name)
+        {
             r.state = State::Gone;
         }
     }

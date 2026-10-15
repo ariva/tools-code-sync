@@ -284,7 +284,7 @@ fn ls_lists_the_file_without_git() {
     );
     assert!(lines[2].starts_with("root      "), "{out}");
     assert!(
-        lines[4].starts_with("no.  state        last synced          name"),
+        lines[4].starts_with("no.  state        last synced          group name"),
         "{out}"
     );
     assert!(lines[5].starts_with("1    up-to-date"), "{out}");
@@ -296,7 +296,7 @@ fn ls_lists_the_file_without_git() {
     let names = |out: String| -> Vec<String> {
         out.lines()
             .skip(5)
-            .map(|l| l.split_whitespace().nth(3).unwrap().to_string())
+            .map(|l| l.split_whitespace().nth(4).unwrap().to_string())
             .collect()
     };
     assert_eq!(names(csync(&home, &ws, &["list"])), ["one", "two"]);
@@ -430,7 +430,185 @@ fn json_envelope_on_every_command() {
     );
     let (v, ok) = doc(&["--json", "list", "nope"]);
     assert!(
-        !ok && v["error"] == "unknown repo \"nope\"" && v["data"].is_null(),
+        !ok && v["error"] == "unknown repo or group \"nope\"" && v["data"].is_null(),
         "{v}"
     );
+}
+
+/// Names in `list` order, read from `--json` so labels with spaces do not matter.
+fn listed(home: &Path, ws: &Path, args: &[&str]) -> Vec<String> {
+    let mut full = vec!["--json"];
+    full.extend_from_slice(args);
+    let v: serde_json::Value = serde_json::from_str(&csync(home, ws, &full)).unwrap();
+    v["data"]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn set_nickname_description_and_rename() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "two", "-y"]);
+    // quoted text with spaces goes through as one argument
+    let out = csync(
+        &home,
+        &ws,
+        &[
+            "set",
+            "one",
+            "--nickname",
+            "my first repo",
+            "--description",
+            "The first one",
+        ],
+    );
+    assert!(
+        out.contains("my first repo") && out.contains("The first one"),
+        "{out}"
+    );
+    let list = csync(&home, &ws, &["list"]);
+    assert!(
+        list.contains("nickname") && list.contains(" my first repo "),
+        "{list}"
+    );
+    assert!(
+        !list.contains("The first one"),
+        "description only with --full\n{list}"
+    );
+    let full = csync(&home, &ws, &["list", "--full"]);
+    assert!(
+        full.contains("description") && full.contains("The first one"),
+        "{full}"
+    );
+    // the nickname selects: list, status, sync, move (dry), remove (dry)
+    assert_eq!(
+        csync(&home, &ws, &["list", "my first repo"])
+            .lines()
+            .count(),
+        6
+    );
+    assert_eq!(
+        csync(&home, &ws, &["status", "my first repo"])
+            .lines()
+            .count(),
+        2
+    );
+    let s = csync(&home, &ws, &["--dry", "sync", "my first repo"]);
+    assert!(s.lines().count() == 1 && s.contains("one"), "{s}");
+    let m = csync(
+        &home,
+        &ws,
+        &["--dry", "move", "my first repo", "--into", "sub"],
+    );
+    assert!(m.contains("one -> sub/one"), "{m}");
+    assert!(csync(&home, &ws, &["--dry", "remove", "my first repo"]).contains("one"));
+    // sort by nickname puts the unnamed one last; name wins over nickname wins over path
+    assert_eq!(
+        listed(&home, &ws, &["list", "--order", "nickname", "--desc"]),
+        ["one", "two"]
+    );
+    csync(&home, &ws, &["set", "two", "--nickname", "one"]);
+    assert!(
+        csync(&home, &ws, &["--dry", "sync", "one"]).contains(" one "),
+        "name first"
+    );
+    csync(&home, &ws, &["set", "two", "--nickname", ""]);
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list", "two"])).unwrap();
+    assert!(
+        v["data"]["repos"][0]["nickname"].is_null(),
+        "nickname cleared: {v}"
+    );
+    // rename, any repo; the old name still resolves through the path
+    csync(&home, &ws, &["set", "one", "--name", "alt:alpha"]);
+    assert!(csync(&home, &ws, &["list", "alt:alpha"]).contains("alt:alpha"));
+    csync(&home, &ws, &["set", "alt:alpha", "--name", "alpha"]);
+    assert!(csync(&home, &ws, &["list", "alpha"]).contains("alpha"));
+    assert!(
+        csync(&home, &ws, &["list", "one"]).contains("alpha"),
+        "the old name still resolves through the path"
+    );
+    assert!(!run(&home, &ws, &["list", "nope"]).status.success());
+    assert!(csync(&home, &ws, &["list", "my first repo"]).contains("alpha"));
+    let v: serde_json::Value = serde_json::from_str(&csync(
+        &home,
+        &ws,
+        &["--json", "set", "alpha", "--nickname", "a b"],
+    ))
+    .unwrap();
+    assert_eq!(v["data"]["repos"][0]["nickname"], "a b");
+    assert!(
+        !run(&home, &ws, &["set", "alpha"]).status.success(),
+        "nothing to set"
+    );
+}
+
+#[test]
+fn workspace_rename_moves_file_history_and_registry() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "-y"]);
+    csync(&home, &ws, &["sync"]); // writes ws.history.json
+    let dir = home.join(".config/code-sync/workspaces");
+    assert!(dir.join("ws.history.json").is_file());
+    let out = csync(&home, &ws, &["workspace", "rename", "ws", "lab"]);
+    assert!(out.starts_with("workspace ws -> lab"), "{out}");
+    assert!(dir.join("lab.toml").is_file() && !dir.join("ws.toml").exists());
+    assert!(dir.join("lab.history.json").is_file());
+    let list = csync(&home, &ws, &["workspace", "list"]);
+    assert!(list.starts_with("* lab"), "default follows: {list}");
+    assert!(csync(&home, &ws, &["-w", "lab", "list"]).contains("workspace lab"));
+    assert!(
+        !run(&home, &ws, &["workspace", "rename", "lab", "lab"])
+            .status
+            .success()
+    );
+    // a --local workspace is named by its folder
+    let local = ws.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    csync(&home, &local, &["init", "--local"]);
+    let out = run(&home, &local, &["workspace", "rename", "local", "x"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("named by its folder"));
+}
+
+#[test]
+fn groups_label_sort_and_select() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "two", "-y"]);
+    // several repos at once; a group selects on every command
+    let out = csync(&home, &ws, &["set", "one", "two", "--group", "adobe tools"]);
+    assert_eq!(out.lines().count(), 2, "{out}");
+    let names = |args: &[&str]| listed(&home, &ws, args);
+    let list = csync(&home, &ws, &["list"]);
+    assert!(
+        list.contains(" group ") && list.contains(" adobe tools "),
+        "{list}"
+    );
+    csync(&home, &ws, &["set", "two", "--group", "zed"]);
+    csync(&home, &ws, &["set", "one", "--group", ""]); // cleared: ungrouped sorts last
+    assert_eq!(
+        names(&["list"]),
+        ["two", "one"],
+        "group first, ungrouped last"
+    );
+    assert_eq!(names(&["list", "--order", "name"]), ["one", "two"]);
+    assert!(csync(&home, &ws, &["--dry", "sync", "zed"]).contains("two"));
+    assert!(csync(&home, &ws, &["status", "zed"]).lines().count() == 2);
+    assert!(
+        csync(&home, &ws, &["--dry", "move", "zed", "--into", "sub"]).contains("two -> sub/two")
+    );
+    assert!(
+        !run(&home, &ws, &["set", "one", "two", "--name", "x"])
+            .status
+            .success()
+    );
+    assert!(!run(&home, &ws, &["list", "nope"]).status.success());
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list", "zed"])).unwrap();
+    assert_eq!(v["data"]["repos"][0]["group"], "zed");
 }

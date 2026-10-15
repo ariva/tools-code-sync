@@ -259,6 +259,24 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
+    /// Set a repo's name, nickname or description ("" clears)
+    Set {
+        /// Repos by name, nickname, path or group (several allowed, except with --name)
+        #[arg(required = true)]
+        repos: Vec<String>,
+        /// New name, one repo only (refresh still knows the repo: it matches by URL)
+        #[arg(long)]
+        name: Option<String>,
+        /// Short handle usable wherever a name is
+        #[arg(long)]
+        nickname: Option<String>,
+        /// Label; `list` sorts by it and the label selects its repos on every command
+        #[arg(long)]
+        group: Option<String>,
+        /// Text shown by `list --full`; kept on refresh once set by hand
+        #[arg(long)]
+        description: Option<String>,
+    },
     /// Drop repos from the workspace; clone folders stay unless --delete
     Remove {
         /// Repo names or paths
@@ -274,7 +292,7 @@ enum Cmd {
         gone: bool,
         /// Only repos of this owner URL
         #[arg(long, value_name = "URL")]
-        group: Option<String>,
+        owner: Option<String>,
         /// Also delete the clone folder; only clean folders not ahead of upstream
         #[arg(long)]
         delete: bool,
@@ -328,7 +346,7 @@ enum Cmd {
         #[arg(long, conflicts_with = "names")]
         all_workspaces: bool,
         /// Column to sort by (`file` = the order in the workspace file)
-        #[arg(long, value_enum, default_value_t = Order::Name)]
+        #[arg(long, value_enum, default_value_t = Order::Group)]
         order: Order,
         /// Sort ascending (the default)
         #[arg(long, conflicts_with = "desc")]
@@ -336,6 +354,9 @@ enum Cmd {
         /// Sort descending
         #[arg(long)]
         desc: bool,
+        /// Add the description column
+        #[arg(long)]
+        full: bool,
     },
     /// Show every repo: branch, ahead/behind, local changes, last sync
     Status {
@@ -388,7 +409,9 @@ enum Cmd {
 
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Order {
+    Group,
     Name,
+    Nickname,
     State,
     Synced,
     Path,
@@ -404,6 +427,13 @@ enum WsCmd {
         target: Option<String>,
         #[arg(long)]
         clear: bool,
+    },
+    /// Rename a global workspace: its file, history and registry entry (a --local one is named by its folder)
+    Rename {
+        /// Current name or path
+        old: String,
+        /// New name
+        new: String,
     },
 }
 
@@ -467,7 +497,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         None | Some(Cmd::Tui) | Some(Cmd::Select) if cli.json => {
             // no terminal UI in JSON mode: the workspace listing instead
             let ws = open(&global)?;
-            jdata(list_ws(&ws, &[], (Order::Name, false), true)?);
+            jdata(list_ws(&ws, &[], (Order::Group, false, false), true)?);
             Ok(ok)
         }
         None | Some(Cmd::Tui) | Some(Cmd::Select) => {
@@ -641,17 +671,15 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             yes,
         }) => {
             let mut ws = open(&global)?;
-            if to.is_some() && names.len() != 1 {
+
+            let keys = ws.resolve_repos(&names)?;
+            if to.is_some() && keys.len() != 1 {
                 bail!("--to takes exactly one repo; use --into DIR for several");
             }
-            let selected: Vec<&Repo> = names
+            let selected: Vec<&Repo> = keys
                 .iter()
-                .map(|n| {
-                    ws.repos()
-                        .find(|r| &r.name == n || &r.path == n)
-                        .with_context(|| format!("unknown repo {n:?}"))
-                })
-                .collect::<Result<_>>()?;
+                .filter_map(|k| ws.repos().find(|r| &r.path == k))
+                .collect();
             let load_ws = |n: &str| -> Result<Workspace> {
                 let f = config::resolve(&global, None, Some(n), &cwd)?;
                 if f == ws.file {
@@ -754,12 +782,60 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 ok
             })
         }
+        Some(Cmd::Set {
+            repos,
+            name,
+            nickname,
+            group,
+            description,
+        }) => {
+            let mut ws = open(&global)?;
+            if name.is_none() && nickname.is_none() && group.is_none() && description.is_none() {
+                bail!("nothing to set: give --name, --nickname, --group or --description");
+            }
+            let keys = ws.resolve_repos(&repos)?;
+            if (name.is_some() || nickname.is_some()) && keys.len() != 1 {
+                bail!("--name and --nickname take exactly one repo");
+            }
+            for key in &keys {
+                let r = ws.find_repo_mut(key).expect("resolved above");
+                if let Some(n) = &name {
+                    if n.is_empty() {
+                        bail!("--name cannot be empty");
+                    }
+                    r.name = n.clone();
+                }
+                if let Some(k) = &nickname {
+                    r.nickname = (!k.is_empty()).then_some(k.clone());
+                }
+                if let Some(g) = &group {
+                    r.group = (!g.is_empty()).then_some(g.clone());
+                }
+                if let Some(d) = &description {
+                    r.description_custom = !d.is_empty();
+                    r.description.short = d.clone();
+                }
+                jpush(
+                    "repos",
+                    serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "path": r.path}),
+                );
+                say!(
+                    "{:<12} {:<40} {:<20} {}",
+                    r.group.as_deref().unwrap_or("-"),
+                    r.name,
+                    r.nickname.as_deref().unwrap_or("-"),
+                    r.description.short
+                );
+            }
+            ws.save()?;
+            Ok(ok)
+        }
         Some(Cmd::Remove {
             names,
             forks,
             archived,
             gone,
-            group,
+            owner,
             delete,
             yes,
         }) => {
@@ -768,11 +844,12 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             if names.is_empty() && !forks && !archived && !gone {
                 bail!("nothing selected: give repo names, or --forks / --archived / --gone");
             }
-            let group_url = group
+            let group_url = owner
                 .as_deref()
                 .map(|u| github::parse_url(u).map(|t| t.https_url()))
                 .transpose()?;
             let in_group = |g: &&config::Group| group_url.as_ref().is_none_or(|u| &g.url == u);
+            let keys = ws.resolve_repos(&names)?;
             let selected: Vec<&Repo> = ws
                 .data
                 .groups
@@ -780,15 +857,18 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 .filter(in_group)
                 .flat_map(|g| g.repos.iter())
                 .filter(|r| {
-                    names.iter().any(|n| n == &r.name || n == &r.path)
+                    keys.contains(&r.path)
                         || (forks && r.fork)
                         || (archived && r.archived)
                         || (gone && r.state == State::Gone)
                 })
                 .collect();
-            for n in &names {
-                if !selected.iter().any(|r| &r.name == n || &r.path == n) {
-                    bail!("unknown repo {n:?}");
+            for (n, k) in names.iter().zip(&keys) {
+                if !selected.iter().any(|r| &r.path == k) {
+                    bail!(
+                        "{n:?} is not under owner {}",
+                        owner.as_deref().unwrap_or("?")
+                    );
                 }
             }
             let plan = sync::remove_plan(&ws, &selected, delete);
@@ -901,12 +981,8 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         }) => {
             let dry_run = cli.dry;
             let ws = open(&global)?;
+            ws.resolve_repos(&names)?;
             let selected = sync::select(&ws, &names, all);
-            for n in &names {
-                if !selected.iter().any(|r| &r.name == n || &r.path == n) {
-                    bail!("unknown repo {n:?}");
-                }
-            }
             let plan = sync::push_plan(&ws, &selected, !no_fetch);
             let todo: Vec<sync::PushPlanned> =
                 plan.iter().filter(|p| p.skip.is_none()).cloned().collect();
@@ -953,8 +1029,9 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             order,
             asc: _,
             desc,
+            full,
         }) => {
-            let sort = (order, desc);
+            let sort = (order, desc, full);
             if !all_workspaces {
                 let ws = open(&global)?;
                 let v = list_ws(&ws, &names, sort, cli.json)?;
@@ -1056,6 +1133,52 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     cli.json,
                 );
             }
+            Ok(ok)
+        }
+        Some(Cmd::Workspace {
+            cmd: WsCmd::Rename { old, new },
+        }) => {
+            let mut global = global;
+            let file = config::resolve(&global, None, Some(&old), &cwd)?.canonicalize()?;
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if stem == config::WS_BASENAME {
+                bail!(
+                    "{}: a --local workspace is named by its folder; rename the folder",
+                    file.display()
+                );
+            }
+            if new.is_empty() || new.contains('/') || new == config::WS_BASENAME {
+                bail!("{new:?}: not a workspace name");
+            }
+            let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("toml");
+            let target = file.with_file_name(format!("{new}.{ext}"));
+            if target.exists()
+                || config::pick_file(&config::workspaces_dir(), &new, Format::Toml).is_some()
+            {
+                bail!("workspace {new:?} already exists");
+            }
+            std::fs::rename(&file, &target)
+                .with_context(|| format!("rename {} -> {}", file.display(), target.display()))?;
+            let (hist_old, hist_new) = (
+                file.with_extension("history.json"),
+                target.with_extension("history.json"),
+            );
+            if hist_old.is_file() {
+                std::fs::rename(&hist_old, &hist_new)?;
+            }
+            for w in global.workspaces.iter_mut() {
+                if config::registry_file(w).as_deref() == Some(file.as_path()) {
+                    *w = target.clone();
+                }
+            }
+            if global.default_workspace.as_deref() == Some(file.as_path()) {
+                global.default_workspace = Some(target.clone());
+            }
+            config::save_global(&global)?;
+            jset("from", &file);
+            jset("to", &target);
+            say!("workspace {stem} -> {new}");
+            say!("config    {}", target.display());
             Ok(ok)
         }
         Some(Cmd::Workspace { cmd: WsCmd::List }) => {
@@ -1601,12 +1724,8 @@ fn run_sync(
     if let Some(c) = concurrency {
         opts.concurrency = Some(c);
     }
+    ws.resolve_repos(&names)?;
     let selected = sync::select(&ws, &names, all);
-    for n in &names {
-        if !selected.iter().any(|r| &r.name == n || &r.path == n) {
-            bail!("unknown repo {n:?}");
-        }
-    }
     let plan = sync::plan(&ws, &selected, mode);
     jset(
         "plan",
@@ -1643,9 +1762,10 @@ fn status(
     behind: bool,
     json: bool,
 ) -> Result<()> {
+    let keys = ws.resolve_repos(names)?;
     let mut rows = vec![];
     for r in ws.repos() {
-        if !names.is_empty() && !names.contains(&r.name) {
+        if !names.is_empty() && !keys.contains(&r.path) {
             continue;
         }
         let dir = ws.repo_dir(r);
@@ -1815,21 +1935,23 @@ fn completion_target(shell: clap_complete::Shell, bin: &str) -> PathBuf {
 fn list_ws(
     ws: &Workspace,
     names: &[String],
-    (order, desc): (Order, bool),
+    (order, desc, full): (Order, bool, bool),
     json: bool,
 ) -> Result<serde_json::Value> {
+    let keys = ws.resolve_repos(names)?;
     let mut rows: Vec<&Repo> = ws
         .repos()
-        .filter(|r| names.is_empty() || names.iter().any(|n| n == &r.name || n == &r.path))
+        .filter(|r| names.is_empty() || keys.contains(&r.path))
         .collect();
-    for n in names {
-        if !rows.iter().any(|r| &r.name == n || &r.path == n) {
-            bail!("unknown repo {n:?}");
-        }
-    }
     let key = |r: &Repo| -> String {
         match order {
+            // grouped rows first, in group order, then by name; ungrouped last
+            Order::Group => match &r.group {
+                Some(g) => format!("0{}\n{}", g.to_lowercase(), r.name.to_lowercase()),
+                None => format!("1{}", r.name.to_lowercase()),
+            },
             Order::Name => r.name.to_lowercase(),
+            Order::Nickname => r.nickname.as_deref().unwrap_or("").to_lowercase(),
             Order::State => r.state.name().to_string(),
             Order::Synced => r.updated_at.clone().unwrap_or_default(),
             Order::Path => r.path.to_lowercase(),
@@ -1849,7 +1971,7 @@ fn list_ws(
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "name": r.name, "path": r.path, "url": r.url})
+                serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
             })
             .collect();
         return Ok(serde_json::json!({
@@ -1861,22 +1983,39 @@ fn list_ws(
     say!("root      {}", ws.root().display());
     say!();
     let w = |f: fn(&Repo) -> usize| rows.iter().map(|r| f(r)).max().unwrap_or(0);
-    let (wn, wp) = (w(|r| r.name.len()).max(4), w(|r| r.path.len()).max(4));
+    let (wg, wn, wk, wp, wu) = (
+        w(|r| r.group.as_deref().map_or(0, str::len)).max(5),
+        w(|r| r.name.len()).max(4),
+        w(|r| r.nickname.as_deref().map_or(0, str::len)).max(8),
+        w(|r| r.path.len()).max(4),
+        w(|r| r.url.len()).max(3),
+    );
+    let desc_head = if full { " description" } else { "" };
     say!(
-        "{:<4} {:<12} {:<20} {:<wn$} {:<wp$} url",
+        "{:<4} {:<12} {:<20} {:<wg$} {:<wn$} {:<wk$} {:<wp$} {:<wu$}{desc_head}",
         "no.",
         "state",
         "last synced",
+        "group",
         "name",
-        "path"
+        "nickname",
+        "path",
+        "url"
     );
     for (i, r) in rows.iter().enumerate() {
+        let desc = if full {
+            format!(" {}", r.description.short)
+        } else {
+            String::new()
+        };
         say!(
-            "{:<4} {:<12} {:<20} {:<wn$} {:<wp$} {}",
+            "{:<4} {:<12} {:<20} {:<wg$} {:<wn$} {:<wk$} {:<wp$} {:<wu$}{desc}",
             i + 1,
             r.state.name(),
             r.updated_at.as_deref().unwrap_or("-"),
+            r.group.as_deref().unwrap_or("-"),
             r.name,
+            r.nickname.as_deref().unwrap_or("-"),
             r.path,
             r.url
         );

@@ -47,7 +47,7 @@ code-sync init                                   # global settings + a workspace
 code-sync add https://github.com/example-corp            # every repo of an owner (offers to clone)
 code-sync add git@github.com:example-corp/widgets.git     # one repo, over ssh
 code-sync add ../old-clone                                # an existing clone (or a folder of clones, --depth N)
-code-sync remove --forks --group https://github.com/example-corp --delete   # drop the forks again, folders too
+code-sync remove --forks --owner https://github.com/example-corp --delete   # drop the forks again, folders too
 code-sync                                                 # dashboard
 code-sync sync                                            # later: get the latest code
 code-sync status                                          # no network: branch, ahead/behind, changes
@@ -69,14 +69,15 @@ code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ss
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
 code-sync move <NAME|PATH>... --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
-code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--group URL] [--delete] [-y]
+code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
-code-sync list | ls [NAME...] [--all-workspaces] [--order COL] [--asc|--desc]   repos from the file: no., state, last synced, name, path, url
+code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
+code-sync list | ls [NAME...] [--all-workspaces] [--order COL] [--asc|--desc] [--full]   repos from the file
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
-code-sync workspace list | default [PATH|NAME] | default --clear
+code-sync workspace list | default [PATH|NAME] | default --clear | rename OLD NEW
 code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
@@ -160,7 +161,7 @@ dashboard with its dry-run setting on. Other commands ignore it.
   proceeds; stored as an absolute path). New workspace first:
   `code-sync init --root ../vendor`, then move.
 - `remove`: names/paths, or `--forks` / `--archived` / `--gone` (combinable;
-  `--group URL` limits to one owner). Drops the entries; the clone folders
+  `--owner URL` limits to one owner). Drops the entries; the clone folders
   stay unless `--delete`, which removes only folders that are clean and not
   ahead of upstream. Anything else is skipped whole (entry and folder stay,
   exit code 1). `--forks` / `--archived` also switch the group's
@@ -183,6 +184,27 @@ dashboard with its dry-run setting on. Other commands ignore it.
   workspace file, then writes the completion scripts. Safe to rerun.
 - `ls` (`list`): the workspace file as a table, file order; no git, no
   network. `--json` gives the same fields as objects.
+- `set`: `--name` renames a repo (`refresh` matches listed repos by URL, so
+  the new name sticks), `--nickname` gives it a second handle, `--group`
+  labels it (`set alpha beta gamma --group adobe` takes several repos;
+  `--name` and `--nickname` take one), `--description` replaces the GitHub
+  text (and keeps it through `refresh`). `""` clears. Text with spaces:
+  quote it, `set alpha --nickname "my alpha"`.
+- `workspace rename OLD NEW`: renames a global workspace file
+  (`workspaces/OLD.toml` to `NEW.toml`, its history file too) and fixes the
+  registry and the default. A `--local` workspace is named by its folder.
+- **Naming repos** on any command (`sync`, `push`, `status`, `list`,
+  `move`, `remove`, `set`): a word is looked up as a name first, then as a
+  nickname, then as a path, then as a group (every repo with that label:
+  `sync adobe`). The dashboard's `/` search also matches nicknames and
+  groups.
+- `list` (`ls`): workspace name, config file and root, then the repos as a
+  table (`no.`, state, last synced, group, name, nickname, path, url;
+  `--full` adds the description) sorted by group then name, ungrouped rows
+  last (`--order group|name|nickname|state|synced|path|url|file`, `file` =
+  the order in the workspace file; `--desc` reverses, `--asc` is the
+  default; `no.` counts after sorting); no git, no network. `--all-workspaces` prints one block
+  per registered workspace. `--json` gives one object, or an array.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
@@ -283,6 +305,9 @@ override the global defaults for this workspace. Same keys in JSON:
           "sync": true,
           "on_dirty": "fetch",
           "path": "example-corp/procs",
+          "nickname": "procs",
+          "group": "tools",
+          "description_custom": true,
           "default_branch": "main",
           "pushed_at": "2026-10-09T22:11:00Z",
           "updated_at": "2026-10-10T14:05:12Z",
@@ -303,7 +328,8 @@ Only the `github-*` kinds are re-listed by `refresh`. A group's `removed =
 ["name", ...]` (written by `remove`, omitted when empty) keeps those repos
 out of every listing until `refresh --removed`. `path` is relative to
 `root` and is the repo's unique key; `auth` and `on_dirty` per repo override
-the workspace. Optional fields (`error`, undecided `on_dirty`, empty
+the workspace. `nickname` and `group` are yours; `description_custom` marks a description
+set by hand (`refresh` keeps it). Optional fields (`error`, undecided `on_dirty`, empty
 `description`) are omitted, so the TOML form has the same keys.
 
 `code-sync.history.json` next to the workspace file keeps the last 50 runs.
@@ -341,7 +367,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (31 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (35 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

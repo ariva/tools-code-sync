@@ -87,6 +87,7 @@ fn fixture_filters_and_merge() {
     again[0].pushed_at = Some("2026-02-01T00:00:00Z".into());
     let mut extra = listed[1].clone();
     extra.name = "brand-new".into();
+    extra.html_url = "https://github.com/ariva/brand-new".into();
     again.push(extra);
     let new = merge_listing(&mut g, &again, "{owner}/{repo}", false);
     assert_eq!(new, vec!["brand-new"]);
@@ -98,6 +99,19 @@ fn fixture_filters_and_merge() {
     assert_eq!(g.repos[1].state, State::Gone);
     assert!(!g.repos[2].sync, "new repos off until picked");
     assert_eq!(g.repos[2].path, "ariva/brand-new");
+
+    // a renamed repo is matched by URL: neither gone nor re-added
+    g.repos[0].name = "alt:procs".into();
+    assert!(merge_listing(&mut g, &again, "{owner}/{repo}", false).is_empty());
+    assert_eq!(g.repos[0].name, "alt:procs");
+    assert_eq!(g.repos[0].state, State::NeedsUpdate);
+    assert_eq!(g.repos[0].upstream_name(), "tools-procs");
+
+    // a hand-written description survives the listing
+    g.repos[0].description_custom = true;
+    g.repos[0].description.short = "mine".into();
+    merge_listing(&mut g, &again, "{owner}/{repo}", false);
+    assert_eq!(g.repos[0].description.short, "mine");
 
     // a removed name is skipped by every later listing until taken off the list
     g.repos.retain(|r| r.name != "brand-new");

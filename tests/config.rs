@@ -30,8 +30,10 @@ fn round_trip_json_and_toml() {
     let text = std::fs::read_to_string(&t).unwrap();
     assert!(text.contains("[[groups.repos]]"), "{text}");
     assert!(
-        !text.contains("error"),
-        "optional None must be omitted: {text}"
+        !text.contains("error")
+            && !text.contains("nickname")
+            && !text.contains("description_custom"),
+        "optional None / false must be omitted: {text}"
     );
     let back: WorkspaceFile = load(&t).unwrap();
     assert_eq!(
@@ -180,4 +182,38 @@ fn absorb_single_into_owner_group() {
     );
     assert_eq!(a.description.short, "from api", "listing metadata kept");
     assert_eq!(ws.repo_count(), 2);
+}
+
+#[test]
+fn find_repo_prefers_name_then_nickname_then_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ws = Workspace::create(dir.path(), Format::Toml);
+    let g = ws.group_mut("local", Kind::Dir);
+    g.repos.push(Repo::new("a", "u", "x/b"));
+    let mut b = Repo::new("b", "u", "a");
+    b.nickname = Some("x/b".into());
+    g.repos.push(b);
+    ws.save().unwrap();
+    let ws = Workspace::load(&ws.file).unwrap();
+    assert_eq!(ws.find_repo("a").unwrap().path, "x/b", "name before path");
+    assert_eq!(ws.find_repo("b").unwrap().path, "a");
+    assert_eq!(
+        ws.find_repo("x/b").unwrap().path,
+        "a",
+        "nickname before path"
+    );
+    assert!(ws.find_repo("nope").is_none());
+    assert!(ws.resolve_repos(&["a".into(), "nope".into()]).is_err());
+    // a group label comes after the three and expands to every repo in it
+    let mut ws = ws;
+    for r in ws.repos_mut() {
+        r.group = Some("g".into());
+    }
+    assert_eq!(ws.resolve_repos(&["g".into()]).unwrap(), ["x/b", "a"]);
+    ws.repos_mut().next().unwrap().nickname = Some("g".into());
+    assert_eq!(
+        ws.resolve_repos(&["g".into()]).unwrap(),
+        ["x/b"],
+        "nickname before group"
+    );
 }

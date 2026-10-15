@@ -46,6 +46,28 @@ code-sync history               # last runs
 A dirty repo met for the first time asks: `f` fetch only (default), `s`
 stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 
+## Names, nicknames, groups, descriptions
+
+```
+$ code-sync set alpha --nickname "main app" --description "Customer-facing service"
+alpha                                    main app             Customer-facing service
+$ code-sync list --full
+no.  state        last synced          name   nickname  path   url                                    description
+1    up-to-date   2026-10-15T17:05:48Z alpha  main app  alpha  https://github.com/example-corp/alpha  Customer-facing service
+$ code-sync set alpha beta gamma --group adobe   # one label on several repos
+$ code-sync list                            # grouped rows first, by group then name; ungrouped last
+$ code-sync sync adobe                      # a group label selects every repo in it
+$ code-sync sync "main app"                 # nickname works wherever a name does
+$ code-sync move "main app" --into vendor
+$ code-sync set alpha --nickname ""          # clear it
+$ code-sync set old-tool --name "alt:tool"   # rename; refresh still knows it (matched by URL)
+$ code-sync workspace rename lab research    # workspace file, history and registry follow
+```
+
+A word on the command line is looked up as a name first, then a nickname,
+then a path, then a group. Quote anything with spaces. `list --order nickname` sorts by
+it; `--full` is the only place the description is shown in the table.
+
 ## Move repos
 
 ### 1. Group inside the same workspace
@@ -160,12 +182,12 @@ runs take the default shown in brackets.
 ## Remove repos
 
 ```
-$ code-sync --dry remove --forks --group https://github.com/example-corp --delete
+$ code-sync --dry remove --forks --owner https://github.com/example-corp --delete
 delete fork-one                        example-corp/forks/fork-one
 delete fork-two                        example-corp/forks/fork-two
 skip   fork-three                      local changes ~2
 ...
-$ code-sync remove --forks --group https://github.com/example-corp --delete
+$ code-sync remove --forks --owner https://github.com/example-corp --delete
 Remove 9 repos from the workspace (8 folders deleted)? [y/N] y
 9 repos removed, 8 folders deleted, 1 skipped
 ```

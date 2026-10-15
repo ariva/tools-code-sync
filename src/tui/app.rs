@@ -168,6 +168,12 @@ impl App {
             .filter(|(g, r)| {
                 q.is_empty()
                     || r.name.to_lowercase().contains(&q)
+                    || r.nickname
+                        .as_deref()
+                        .is_some_and(|k| k.to_lowercase().contains(&q))
+                    || r.group
+                        .as_deref()
+                        .is_some_and(|k| k.to_lowercase().contains(&q))
                     || g.url.to_lowercase().contains(&q)
                     || r.description.short.to_lowercase().contains(&q)
             })
