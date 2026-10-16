@@ -26,6 +26,7 @@ pub enum Screen {
     Settings,
     Columns,
     Edit,
+    Help,
 }
 
 /// Everything that reaches the UI thread from workers.
@@ -100,6 +101,40 @@ pub const SETTINGS: [&str; 6] = [
 /// Every dashboard column, in the shared `config::COLUMNS` order (the `C` popup lists them so
 /// when nothing is saved).
 pub const COLUMNS: [&str; 13] = config::COLUMNS;
+/// `?` popup text. Keep it in step with the README's dashboard table.
+pub const HELP: &str = "\
+dashboard
+  up/down      move                       enter   detail popup
+  space        toggle sync (saved)        e       edit popup
+  a / n        all on / all off (rows)    /       filter by name, nickname, group, url, text
+  s / S        sync selected / sync all   f       fetch-only run
+  P            push repos ahead           t       re-list GitHub groups (new repos unchecked)
+  p            progress popup             H       history of runs
+  w            workspaces                 o       settings
+  C            columns and sort order     ? / h   this help
+  q            quit (a running sync finishes its current repos)
+
+detail (enter)
+  d  cycle on_dirty     u  cycle auth     o  open folder     e  edit     esc  back
+
+edit (e)
+  up/down pick a field, enter to type, enter saves, esc cancels
+  left/right, ctrl+left/right by word, home/end, delete, backspace
+  empty clears group / nickname / branch / description; name stays
+  path renames the folder on disk (like `move`); url must be host/owner/repo
+
+columns (C)
+  first row: left/right cycle the sort order (same as `list --order`)
+  space toggles a column, u/d move it, r resets to the defaults
+
+progress (p)
+  a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back
+
+workspaces (w)        enter switch   d set default
+settings (o)          up/down pick   enter/right next   left previous
+dirty prompt          f fetch only   s stash, pull, pop   k skip
+";
+
 /// Fields the `e` popup edits, top to bottom.
 pub const EDIT_FIELDS: [&str; 7] = [
     "group",
@@ -133,6 +168,8 @@ pub struct App {
     pub pending_dirty: Option<(String, String, Sender<OnDirty>)>,
     pub history: Vec<Run>,
     pub ws_cursor: usize,
+    /// First visible line of the help popup.
+    pub help_scroll: u16,
     pub settings_cursor: usize,
     /// Dashboard sort order (`[tui] order` in the workspace file).
     pub order: Order,
@@ -169,6 +206,7 @@ impl App {
             pending_dirty: None,
             history: vec![],
             ws_cursor: 0,
+            help_scroll: 0,
             settings_cursor: 0,
             order: Order::Group,
             columns: vec![],
@@ -838,6 +876,14 @@ impl App {
             Screen::History | Screen::Workspaces | Screen::Settings | Screen::Columns => {
                 self.key_list(k)
             }
+            Screen::Help => match k {
+                Key::Esc | Key::Char('?') | Key::Char('h') => self.pop(),
+                Key::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+                Key::Down => {
+                    self.help_scroll = (self.help_scroll + 1).min(HELP.lines().count() as u16 - 1)
+                }
+                _ => {}
+            },
         }
     }
 
@@ -864,7 +910,11 @@ impl App {
                     self.push(Screen::Progress)
                 }
             }
-            Key::Char('h') => self.push(Screen::History),
+            Key::Char('H') => self.push(Screen::History),
+            Key::Char('?') | Key::Char('h') => {
+                self.help_scroll = 0;
+                self.push(Screen::Help)
+            }
             Key::Char('w') => self.push(Screen::Workspaces),
             Key::Char('o') => self.push(Screen::Settings),
             Key::Char('C') => {
@@ -1079,7 +1129,7 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  o settings  C columns  e edit  q quit"
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
             }
             Screen::Detail => "d on_dirty  u auth  o open folder  e edit  esc back",
             Screen::Edit if self.edit_buf.is_some() => {
@@ -1091,6 +1141,7 @@ impl App {
                 "a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back  q quit"
             }
             Screen::History => "esc back  q quit",
+            Screen::Help => "up/down scroll  esc/? back  q quit",
             Screen::Workspaces => "enter switch  d set default  esc back",
             Screen::Settings => "up/down pick  enter/right next  left previous  esc back",
             Screen::Columns => {

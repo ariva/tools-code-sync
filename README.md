@@ -235,10 +235,11 @@ commit, `on_dirty`, then state and last synced. `path`, `url` and
 | `P` | push selected repos that are ahead of upstream (same rules as `push`) |
 | `t` | re-list GitHub groups (new repos appear unchecked) |
 | `p` | progress popup: `a` all, `u` updated, `x` failed, `k` skipped, `c` changelog of new commits |
-| `h` | history of runs |
+| `H` | history of runs |
 | `w` | workspaces: `enter` switch, `d` set default |
 | `o` | settings: sync_mode, on_dirty, concurrency, auth, format, dry_run |
 | `C` | columns: first row cycles the sort order (`left`/`right`, same choices as `list --order`), the others toggle a column with `space`; `u`/`d` move a column, `r` back to the defaults. Saved per workspace under `[tui]` |
+| `?` / `h` | help popup with every key (`up`/`down` scroll) |
 | `q` | quit (a running sync keeps going until its current repos finish) |
 
 A dirty repo without a stored answer pauses only that repo and opens a

@@ -80,6 +80,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Settings => settings::draw(f, app, popup(body, 60, 50)),
         Screen::Columns => settings::draw_columns(f, app, popup(body, 50, 70)),
         Screen::Edit => dashboard::draw_edit(f, app, popup(body, 70, 70)),
+        Screen::Help => settings::draw_help(f, app, popup(body, 80, 90)),
     }
     let msg = if app.status_msg.is_empty() {
         app.footer().to_string()

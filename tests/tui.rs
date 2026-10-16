@@ -60,6 +60,15 @@ fn toggle_search_and_save() {
     assert_eq!(app.current_repo().unwrap().on_dirty, Some(OnDirty::Stash));
     app.key(Key::Esc);
     assert_eq!(app.screen(), Screen::Dashboard);
+    // help: ? or h open it, scroll, esc or ? close it
+    app.key(Key::Char('h'));
+    assert_eq!(app.screen(), Screen::Help);
+    app.key(Key::Down);
+    app.key(Key::Down);
+    app.key(Key::Up);
+    assert_eq!(app.help_scroll, 1);
+    app.key(Key::Char('?'));
+    assert_eq!(app.screen(), Screen::Dashboard);
     app.key(Key::Char('q'));
     assert!(app.quit);
 }
@@ -244,7 +253,8 @@ fn every_screen_renders_headless() {
         (vec![Key::Enter], "on_dirty"),
         (vec![Key::Esc, Key::Char('p')], "1 updated"),
         (vec![Key::Char('c')], "changelog"),
-        (vec![Key::Esc, Key::Esc, Key::Char('h')], "started"),
+        (vec![Key::Esc, Key::Esc, Key::Char('H')], "started"),
+        (vec![Key::Esc, Key::Char('?')], "this help"),
         (vec![Key::Esc, Key::Char('w')], "repos  last sync"),
         (vec![Key::Esc, Key::Char('o')], "concurrency"),
         (vec![Key::Esc, Key::Char('C')], "[ ]    description"),

@@ -21,7 +21,7 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/tui/dashboard.rs` | repo table (visible columns in the user's order), detail popup, edit popup, dirty prompt popup |
 | `src/tui/progress.rs` | sync progress popup: counters, filtered lines, changelog |
 | `src/tui/workspaces.rs` | workspaces popup and history popup |
-| `src/tui/settings.rs` | settings popup and the `C` columns popup |
+| `src/tui/settings.rs` | settings popup, `C` columns popup, `?` help popup (`app::HELP` text) |
 
 Tests: `tests/config.rs` (round trip JSON and TOML, precedence, walk-up,
 resolve order, absorb), `tests/git.rs` (porcelain parser; clone/fetch/pull/
