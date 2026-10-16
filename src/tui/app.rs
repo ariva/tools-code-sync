@@ -25,6 +25,7 @@ pub enum Screen {
     Workspaces,
     Settings,
     Columns,
+    Edit,
 }
 
 /// Everything that reaches the UI thread from workers.
@@ -96,24 +97,27 @@ pub const SETTINGS: [&str; 6] = [
     "dry_run",
 ];
 
-/// Every dashboard column, in the order the `C` popup lists them when nothing is saved.
-pub const COLUMNS: [&str; 11] = [
+/// Every dashboard column, in the shared `config::COLUMNS` order (the `C` popup lists them so
+/// when nothing is saved).
+pub const COLUMNS: [&str; 13] = config::COLUMNS;
+/// Fields the `e` popup edits, top to bottom.
+pub const EDIT_FIELDS: [&str; 7] = [
     "group",
     "name",
     "nickname",
-    "state",
     "branch",
-    "+/-",
-    "changes",
-    "updated",
-    "hash",
-    "dirty",
+    "path",
+    "url",
     "description",
 ];
-/// Shown until the user picks otherwise; `description` is opt-in.
-const DEFAULT_COLUMNS: [&str; 10] = [
-    "group", "name", "nickname", "state", "branch", "+/-", "changes", "updated", "hash", "dirty",
-];
+/// Shown until the user picks otherwise: everything but `config::OPT_IN`.
+fn default_columns() -> Vec<&'static str> {
+    COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| !config::OPT_IN.contains(c))
+        .collect()
+}
 
 pub struct App {
     pub ws: Arc<Mutex<Workspace>>,
@@ -136,6 +140,11 @@ pub struct App {
     pub columns: Vec<(&'static str, bool)>,
     /// Row in the `C` popup: 0 = order, then one per column.
     pub col_cursor: usize,
+    /// Field under the cursor in the `e` popup; `edit_buf` holds the text while typing.
+    pub edit_cursor: usize,
+    pub edit_buf: Option<String>,
+    /// Cursor in `edit_buf`, in chars.
+    pub edit_pos: usize,
     pub dry_run: bool,
     pub status_msg: String,
     pub listing: bool,
@@ -164,6 +173,9 @@ impl App {
             order: Order::Group,
             columns: vec![],
             col_cursor: 0,
+            edit_cursor: 0,
+            edit_buf: None,
+            edit_pos: 0,
             dry_run: false,
             status_msg: String::new(),
             listing: false,
@@ -220,9 +232,12 @@ impl App {
         let t = self.ws.lock().unwrap().data.tui.clone();
         self.order = t.order.unwrap_or_default();
         let shown: Vec<&str> = if t.columns.is_empty() {
-            DEFAULT_COLUMNS.to_vec()
+            default_columns()
         } else {
-            t.columns.iter().map(String::as_str).collect()
+            t.columns
+                .iter()
+                .map(|s| if s == "updated" { "synced" } else { s.as_str() }) // pre-shared-list name
+                .collect()
         };
         self.columns = shown
             .iter()
@@ -281,6 +296,84 @@ impl App {
         self.columns.swap(i, j as usize);
         self.col_cursor = j as usize + 1;
         self.save_prefs();
+    }
+
+    /// Rebuild rows but keep the cursor on `path` (the row may have moved after an edit).
+    fn rebuild_rows_keep(&mut self, path: &str) {
+        self.rebuild_rows();
+        if let Some(i) = self.rows.iter().position(|p| p == path) {
+            self.cursor = i;
+        }
+    }
+
+    /// What the `e` popup shows for `field`, and what typing starts from.
+    pub fn edit_value(r: &Repo, field: &str) -> String {
+        match field {
+            "group" => r.group.clone().unwrap_or_default(),
+            "name" => r.name.clone(),
+            "nickname" => r.nickname.clone().unwrap_or_default(),
+            "branch" => r.default_branch.clone().unwrap_or_default(),
+            "path" => r.path.clone(),
+            "url" => r.url.clone(),
+            _ => r.description.short.clone(),
+        }
+    }
+
+    /// Enter in the `e` popup: apply the typed value to the field under the cursor and save.
+    /// Same rules as `set` (empty clears group / nickname / branch, name stays non-empty);
+    /// `path` goes through `move` (folder renamed when it is on disk), `url` must parse.
+    fn commit_edit(&mut self, value: String) {
+        let Some(path) = self.current_path().cloned() else {
+            return;
+        };
+        let field = EDIT_FIELDS[self.edit_cursor];
+        let v = value.trim().to_string();
+        let opt = (!v.is_empty()).then_some(v.clone());
+        match field {
+            "name" if v.is_empty() => self.status_msg = "name cannot be empty".into(),
+            "name" => self.edit_repo(|r| r.name = v),
+            "group" => self.edit_repo(|r| r.group = opt),
+            "nickname" => self.edit_repo(|r| r.nickname = opt),
+            "branch" => self.edit_repo(|r| r.default_branch = opt),
+            "description" => self.edit_repo(|r| {
+                r.description_custom = !v.is_empty();
+                r.description.short = v;
+            }),
+            "url" => match crate::github::parse_url(&v) {
+                Ok(t) if t.repo.is_some() => self.edit_repo(|r| {
+                    r.url = t.https_url();
+                    r.ssh_url = t.ssh_url();
+                }),
+                _ => self.status_msg = format!("{v}: not a repo url (host/owner/repo)"),
+            },
+            _ => {
+                if self.progress.running {
+                    self.status_msg = "wait for the sync to finish".into();
+                    return;
+                }
+                let mut ws = self.ws.lock().unwrap();
+                let Some(r) = ws.repos().find(|r| r.path == path).cloned() else {
+                    return;
+                };
+                let root = ws.root();
+                let plan = sync::move_plan(&ws, &root, &[&r], None, Some(&v));
+                let msg = match plan.first().and_then(|p| p.skip.clone()) {
+                    Some(why) => why,
+                    None => match sync::move_repos(&mut ws, None, &plan) {
+                        Ok(_) => format!("moved to {}", plan[0].to),
+                        Err(e) => format!("move failed: {e}"),
+                    },
+                };
+                let new = plan[0].to.clone();
+                drop(ws);
+                self.status_msg = msg;
+                self.git.remove(&path);
+                self.rebuild_rows_keep(&new);
+                self.refresh_statuses();
+                return;
+            }
+        }
+        self.rebuild_rows_keep(&path);
     }
 
     /// Rows, history and git statuses after the workspace changed.
@@ -600,6 +693,58 @@ impl App {
     /// One key press. `ch` is the printable char, `code` the named key.
     pub fn key(&mut self, k: Key) {
         self.status_msg.clear();
+        if let Some(buf) = &mut self.edit_buf {
+            let mut chars: Vec<char> = buf.chars().collect();
+            let pos = &mut self.edit_pos;
+            *pos = (*pos).min(chars.len());
+            let word = |c: char| c.is_alphanumeric();
+            match k {
+                Key::Char(c) => {
+                    chars.insert(*pos, c);
+                    *pos += 1;
+                }
+                Key::Backspace if *pos > 0 => {
+                    *pos -= 1;
+                    chars.remove(*pos);
+                }
+                Key::Delete if *pos < chars.len() => {
+                    chars.remove(*pos);
+                }
+                Key::Left => *pos = pos.saturating_sub(1),
+                Key::Right => *pos = (*pos + 1).min(chars.len()),
+                Key::Home => *pos = 0,
+                Key::End => *pos = chars.len(),
+                // ctrl+left / ctrl+right: over separators, then over the word
+                Key::WordLeft => {
+                    while *pos > 0 && !word(chars[*pos - 1]) {
+                        *pos -= 1;
+                    }
+                    while *pos > 0 && word(chars[*pos - 1]) {
+                        *pos -= 1;
+                    }
+                }
+                Key::WordRight => {
+                    while *pos < chars.len() && word(chars[*pos]) {
+                        *pos += 1;
+                    }
+                    while *pos < chars.len() && !word(chars[*pos]) {
+                        *pos += 1;
+                    }
+                }
+                Key::Esc => {
+                    self.edit_buf = None;
+                    return;
+                }
+                Key::Enter => {
+                    let v = self.edit_buf.take().unwrap_or_default();
+                    self.commit_edit(v);
+                    return;
+                }
+                _ => {}
+            }
+            *buf = chars.into_iter().collect();
+            return;
+        }
         if self.searching {
             match k {
                 Key::Esc => {
@@ -642,6 +787,23 @@ impl App {
                     if let Some(r) = self.current_repo() {
                         let dir = self.ws.lock().unwrap().repo_dir(&r);
                         open_path(&dir);
+                    }
+                }
+                Key::Char('e') => {
+                    self.edit_cursor = 0;
+                    self.push(Screen::Edit)
+                }
+                _ => {}
+            },
+            Screen::Edit => match k {
+                Key::Esc => self.pop(),
+                Key::Up => self.edit_cursor = self.edit_cursor.saturating_sub(1),
+                Key::Down => self.edit_cursor = (self.edit_cursor + 1).min(EDIT_FIELDS.len() - 1),
+                Key::Enter => {
+                    if let Some(r) = self.current_repo() {
+                        let v = Self::edit_value(&r, EDIT_FIELDS[self.edit_cursor]);
+                        self.edit_pos = v.chars().count();
+                        self.edit_buf = Some(v);
                     }
                 }
                 _ => {}
@@ -708,6 +870,12 @@ impl App {
             Key::Char('C') => {
                 self.col_cursor = 0;
                 self.push(Screen::Columns)
+            }
+            Key::Char('e') => {
+                if self.current_path().is_some() {
+                    self.edit_cursor = 0;
+                    self.push(Screen::Edit)
+                }
             }
             Key::Esc => {
                 self.search.clear();
@@ -911,9 +1079,13 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  o settings  C columns  q quit"
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  o settings  C columns  e edit  q quit"
             }
-            Screen::Detail => "d on_dirty  u auth  o open folder  esc back",
+            Screen::Detail => "d on_dirty  u auth  o open folder  e edit  esc back",
+            Screen::Edit if self.edit_buf.is_some() => {
+                "type  left/right  ctrl+left/right word  home/end  enter save  esc cancel"
+            }
+            Screen::Edit => "up/down pick  enter edit  esc back",
             Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",
             Screen::Progress => {
                 "a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back  q quit"
@@ -939,6 +1111,12 @@ pub enum Key {
     Enter,
     Esc,
     Backspace,
+    Delete,
+    Home,
+    End,
+    /// ctrl+left / ctrl+right
+    WordLeft,
+    WordRight,
     Other,
 }
 

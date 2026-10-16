@@ -30,11 +30,11 @@ code-sync add https://github.com/o/r --structure tools/r   # one repo, exact fol
 ## Daily
 
 ```bash
-code-sync                       # dashboard: space toggles sync, s/S sync, P push, o settings, C columns, w workspaces
+code-sync                       # dashboard: space toggles sync, s/S sync, P push, e edit, o settings, C columns, w workspaces
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
-code-sync list                  # table: no. state last-synced name path url, by name (no git); alias ls
+code-sync list                  # table: no. group name nickname state last-synced path url, grouped first then by name (no git); alias ls
 code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: name state synced path url file
 code-sync list --all-workspaces # same, one block per registered workspace
 code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
@@ -52,8 +52,8 @@ stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 $ code-sync set alpha --nickname "main app" --description "Customer-facing service"
 alpha                                    main app             Customer-facing service
 $ code-sync list --full
-no.  state        last synced          name   nickname  path   url                                    description
-1    up-to-date   2026-10-15T17:05:48Z alpha  main app  alpha  https://github.com/example-corp/alpha  Customer-facing service
+no.  group name   nickname  state        last synced          path   url                                    description
+1    -     alpha  main app  up-to-date   2026-10-15T17:05:48Z alpha  https://github.com/example-corp/alpha  Customer-facing service
 $ code-sync set alpha beta gamma --group adobe   # one label on several repos
 $ code-sync list                            # grouped rows first, by group then name; ungrouped last
 $ code-sync sync adobe                      # a group label selects every repo in it

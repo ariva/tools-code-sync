@@ -17,8 +17,8 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `build.rs` | `CODE_SYNC_GIT_HASH` / `CODE_SYNC_BUILD_DATE` for the JSON envelope, `unknown` outside git |
 | `src/main.rs` | output layer (`say!`, `jset`/`jpush`/`jdata`, `given()`, `envelope()`); clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `move` (names resolved; `--into-workspace` loads the destination; a target outside the root is matched against every registered workspace's root, offering that workspace, else a warning and a question; `sync::move_plan` / `move_repos`), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--owner`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `ls` (file only), `status`, `workspace`, `history`, `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
-| `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, rows sorted by `Order::sort`, column prefs (`COLUMNS`, `[tui]` in the workspace file), background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch. Terminal-independent (`Key` enum) so tests can drive it |
-| `src/tui/dashboard.rs` | repo table (visible columns in the user's order), detail popup, dirty prompt popup |
+| `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, rows sorted by `Order::sort`, column prefs (`COLUMNS`, `[tui]` in the workspace file), background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch, `e` edit popup (`EDIT_FIELDS`, `commit_edit` applies `set` rules, `path` via `sync::move_plan`/`move_repos`). Terminal-independent (`Key` enum) so tests can drive it |
+| `src/tui/dashboard.rs` | repo table (visible columns in the user's order), detail popup, edit popup, dirty prompt popup |
 | `src/tui/progress.rs` | sync progress popup: counters, filtered lines, changelog |
 | `src/tui/workspaces.rs` | workspaces popup and history popup |
 | `src/tui/settings.rs` | settings popup and the `C` columns popup |
@@ -73,11 +73,19 @@ others continue.
   change; the `removed` list holds `upstream_name()` (last URL segment).
   `config::Order` holds the one sort key (`list --order` and the dashboard
   share it; default: grouped repos first, by group then name).
+- **One column list**: `config::COLUMNS` fixes the order for `list` and the
+  dashboard (identity, git status, state / last synced, locations, description); `column_label` the header text, `cell` the file-backed values.
+  `list` drops `TUI_ONLY` (git status) columns, the dashboard hides `OPT_IN`
+  by default. Reorder once, both follow.
 - **Dashboard columns** are a workspace preference: `[tui] order` and
   `[tui] columns` (visible names in display order) in the workspace file,
   written by the `C` popup, omitted while at the defaults. `name` cannot be
-  hidden; `description` is opt-in. `ponytail: column widths are a fixed
-  match on the name; no per-user width setting.`
+  hidden; `path`, `url` and `description` are opt-in. `ponytail: column widths
+  are a fixed match on the name; no per-user width setting.`
+- **Edit popup** (`e`) is the TUI face of `set` and `move`: one field at a
+  time, saved on `enter`. `url` is normalised through `github::parse_url`
+  (https form stored, `ssh_url` derived). `ponytail: a one-line editor over a
+  `Vec<char>`; no selection, no history.`
 - **Formats by extension**: one struct, `serde_json` or `toml` chosen by the
   file name, written back the same way. TOML has no `null`, so optional
   fields are omitted in both formats. TOML everywhere by default (decision 8;

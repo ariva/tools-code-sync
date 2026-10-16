@@ -581,6 +581,8 @@ pub fn move_plan(
                 p.skip = Some(format!("already at {}", p.to));
             } else if abs.exists() {
                 p.skip = Some(format!("target exists: {}", p.to));
+            } else if same_ws && ws.repos().any(|x| x.path == p.to) {
+                p.skip = Some(format!("target exists: {} (another entry)", p.to));
             }
             p
         })

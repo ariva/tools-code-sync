@@ -410,6 +410,52 @@ impl Order {
     }
 }
 
+/// Column order shared by `list` and the dashboard: change it here and both follow. `list`
+/// prints every column it can fill from the file (`TUI_ONLY` ones need `git status`); the
+/// dashboard shows all but `OPT_IN` until `C` changes it.
+pub const COLUMNS: [&str; 13] = [
+    "group",
+    "name",
+    "nickname",
+    "branch",
+    "+/-",
+    "changes",
+    "hash",
+    "dirty",
+    "state",
+    "synced",
+    "path",
+    "url",
+    "description",
+];
+pub const TUI_ONLY: [&str; 5] = ["branch", "+/-", "changes", "hash", "dirty"];
+pub const OPT_IN: [&str; 3] = ["path", "url", "description"];
+
+/// Header text for a column.
+pub fn column_label(c: &str) -> &str {
+    match c {
+        "synced" => "last synced",
+        c => c,
+    }
+}
+
+/// A column's value from the file alone (`-` when unset); `TUI_ONLY` git columns give `""`.
+pub fn cell(r: &Repo, c: &str) -> String {
+    let dash = |s: &Option<String>| s.clone().unwrap_or("-".into());
+    match c {
+        "state" => r.state.name().into(),
+        "synced" => dash(&r.updated_at),
+        "group" => dash(&r.group),
+        "name" => r.name.clone(),
+        "nickname" => dash(&r.nickname),
+        "path" => r.path.clone(),
+        "url" => r.url.clone(),
+        "hash" => r.hash8().into(),
+        "description" => r.description.short.clone(),
+        _ => String::new(),
+    }
+}
+
 /// Dashboard preferences (`C` in the TUI), kept in the workspace file under `[tui]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tui {

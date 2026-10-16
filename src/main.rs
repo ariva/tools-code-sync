@@ -1952,42 +1952,49 @@ fn list_ws(
     say!("config    {}", ws.file.display());
     say!("root      {}", ws.root().display());
     say!();
-    let w = |f: fn(&Repo) -> usize| rows.iter().map(|r| f(r)).max().unwrap_or(0);
-    let (wg, wn, wk, wp, wu) = (
-        w(|r| r.group.as_deref().map_or(0, str::len)).max(5),
-        w(|r| r.name.len()).max(4),
-        w(|r| r.nickname.as_deref().map_or(0, str::len)).max(8),
-        w(|r| r.path.len()).max(4),
-        w(|r| r.url.len()).max(3),
-    );
-    let desc_head = if full { " description" } else { "" };
+    let cols: Vec<&str> = config::COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| !config::TUI_ONLY.contains(c) && (*c != "description" || full))
+        .collect();
+    let widths: Vec<usize> = cols
+        .iter()
+        .map(|c| {
+            let min = match *c {
+                "state" => 12,
+                "synced" => 20,
+                _ => config::column_label(c).len(),
+            };
+            rows.iter()
+                .map(|r| config::cell(r, c).len())
+                .max()
+                .unwrap_or(0)
+                .max(min)
+        })
+        .collect();
+    let line = |no: String, cells: Vec<String>| {
+        let mut out = format!("{no:<4}");
+        for (v, w) in cells.iter().zip(&widths) {
+            out.push_str(&format!(" {v:<w$}"));
+        }
+        out
+    };
     say!(
-        "{:<4} {:<12} {:<20} {:<wg$} {:<wn$} {:<wk$} {:<wp$} {:<wu$}{desc_head}",
-        "no.",
-        "state",
-        "last synced",
-        "group",
-        "name",
-        "nickname",
-        "path",
-        "url"
+        "{}",
+        line(
+            "no.".into(),
+            cols.iter()
+                .map(|c| config::column_label(c).into())
+                .collect()
+        )
     );
     for (i, r) in rows.iter().enumerate() {
-        let desc = if full {
-            format!(" {}", r.description.short)
-        } else {
-            String::new()
-        };
         say!(
-            "{:<4} {:<12} {:<20} {:<wg$} {:<wn$} {:<wk$} {:<wp$} {:<wu$}{desc}",
-            i + 1,
-            r.state.name(),
-            r.updated_at.as_deref().unwrap_or("-"),
-            r.group.as_deref().unwrap_or("-"),
-            r.name,
-            r.nickname.as_deref().unwrap_or("-"),
-            r.path,
-            r.url
+            "{}",
+            line(
+                (i + 1).to_string(),
+                cols.iter().map(|c| config::cell(r, c)).collect()
+            )
         );
     }
     Ok(serde_json::Value::Null)

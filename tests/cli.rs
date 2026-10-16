@@ -283,11 +283,11 @@ fn ls_lists_the_file_without_git() {
         "{out}"
     );
     assert!(lines[2].starts_with("root      "), "{out}");
+    assert!(lines[4].starts_with("no.  group name"), "{out}");
     assert!(
-        lines[4].starts_with("no.  state        last synced          group name"),
+        lines[5].starts_with("1    -     ") && lines[5].contains(" up-to-date "),
         "{out}"
     );
-    assert!(lines[5].starts_with("1    up-to-date"), "{out}");
     assert!(lines[6].contains(" two"), "{out}");
     assert_eq!(lines.len(), 7);
     let one = csync(&home, &ws, &["list", "one"]);
@@ -296,7 +296,7 @@ fn ls_lists_the_file_without_git() {
     let names = |out: String| -> Vec<String> {
         out.lines()
             .skip(5)
-            .map(|l| l.split_whitespace().nth(4).unwrap().to_string())
+            .map(|l| l.split_whitespace().nth(2).unwrap().to_string())
             .collect()
     };
     assert_eq!(names(csync(&home, &ws, &["list"])), ["one", "two"]);

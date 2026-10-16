@@ -147,7 +147,7 @@ dashboard with its dry-run setting on. Other commands ignore it.
   Paths are relative to the workspace root unless absolute. The folder is
   renamed in place (uncommitted changes travel with it, same filesystem
   only), the entry's `path` is updated, sync flag / `on_dirty` / hash stay.
-  Skipped: already there, target exists. Not cloned yet: entry only. Asks
+  Skipped: already there, target exists (on disk or as another entry's path). Not cloned yet: entry only. Asks
   unless `-y`; `--dry` shows `move NAME OLD -> NEW`. Exit code 1 when
   anything was skipped.
   `--into-workspace NAME|PATH` (a registered workspace) moves the repos into
@@ -199,7 +199,7 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `sync adobe`). The dashboard's `/` search also matches nicknames and
   groups.
 - `list` (`ls`): workspace name, config file and root, then the repos as a
-  table (`no.`, state, last synced, group, name, nickname, path, url;
+  table (`no.`, group, name, nickname, state, last synced, path, url;
   `--full` adds the description) sorted by group then name, ungrouped rows
   last (`--order group|name|nickname|state|synced|path|url|file`, `file` =
   the order in the workspace file; `--desc` reverses, `--asc` is the
@@ -216,9 +216,11 @@ dashboard with its dry-run setting on. Other commands ignore it.
 
 `code-sync` with no command (or `select`, `tui`). One row per repo, in the
 same order as `list` (grouped repos first, by group then name; ungrouped
-after): sync flag, group, name, nickname, state, branch, ahead/behind, local
-changes (`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`.
-`description` is off until you turn it on with `C`.
+after). Columns come in the same order as `list` (one shared list in
+`config::COLUMNS`): sync flag, group, name, nickname, then the git-only
+branch, ahead/behind, local changes (`+staged ~unstaged ?untracked`),
+commit, `on_dirty`, then state and last synced. `path`, `url` and
+`description` are off until you turn them on with `C`.
 
 | key | action |
 |---|---|
@@ -226,7 +228,8 @@ changes (`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`.
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
-| `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `o` open folder |
+| `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `o` open folder, `e` edit |
+| `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
 | `P` | push selected repos that are ahead of upstream (same rules as `push`) |

@@ -42,15 +42,21 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> 
             if k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char('c') {
                 break;
             }
+            let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
             app.key(match k.code {
                 KeyCode::Char(c) => Key::Char(c),
                 KeyCode::Up => Key::Up,
                 KeyCode::Down => Key::Down,
+                KeyCode::Left if ctrl => Key::WordLeft,
+                KeyCode::Right if ctrl => Key::WordRight,
                 KeyCode::Left => Key::Left,
                 KeyCode::Right => Key::Right,
                 KeyCode::Enter => Key::Enter,
                 KeyCode::Esc => Key::Esc,
                 KeyCode::Backspace => Key::Backspace,
+                KeyCode::Delete => Key::Delete,
+                KeyCode::Home => Key::Home,
+                KeyCode::End => Key::End,
                 _ => Key::Other,
             });
         }
@@ -73,6 +79,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::Workspaces => workspaces::draw(f, app, popup(body, 80, 60)),
         Screen::Settings => settings::draw(f, app, popup(body, 60, 50)),
         Screen::Columns => settings::draw_columns(f, app, popup(body, 50, 70)),
+        Screen::Edit => dashboard::draw_edit(f, app, popup(body, 70, 70)),
     }
     let msg = if app.status_msg.is_empty() {
         app.footer().to_string()

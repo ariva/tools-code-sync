@@ -3,7 +3,7 @@ mod common;
 use code_sync::config::*;
 use code_sync::history::Run;
 use code_sync::sync::SyncEvent;
-use code_sync::tui::app::{COLUMNS, Filter, SETTINGS, Screen};
+use code_sync::tui::app::{COLUMNS, EDIT_FIELDS, Filter, SETTINGS, Screen};
 use code_sync::tui::{App, Key, Msg};
 use common::*;
 
@@ -233,6 +233,10 @@ fn every_screen_renders_headless() {
         "{dash}"
     );
     assert!(
+        dash.find("dirty") < dash.find("state") && dash.find("state") < dash.find("last synced"),
+        "header follows config::COLUMNS: {dash}"
+    );
+    assert!(
         !dash.contains("alpha tool"),
         "description is off by default"
     );
@@ -244,6 +248,7 @@ fn every_screen_renders_headless() {
         (vec![Key::Esc, Key::Char('w')], "repos  last sync"),
         (vec![Key::Esc, Key::Char('o')], "concurrency"),
         (vec![Key::Esc, Key::Char('C')], "[ ]    description"),
+        (vec![Key::Esc, Key::Char('e')], "edit repo0"),
     ] {
         for k in keys {
             app.key(k);
@@ -292,7 +297,9 @@ fn dashboard_order_and_columns() {
     }
     app.key(Key::Char(' '));
     assert!(shown(&app).contains(&"description"));
-    app.key(Key::Char('u'));
+    for _ in 0..3 {
+        app.key(Key::Char('u')); // past the hidden url and path rows, above dirty
+    }
     let cols = shown(&app);
     assert_eq!(cols[cols.len() - 2], "description", "moved above dirty");
     while app.columns[app.col_cursor - 1].0 != "name" {
@@ -306,7 +313,11 @@ fn dashboard_order_and_columns() {
     // saved in the workspace file and read back
     let on_disk = Workspace::load(&app.ws.lock().unwrap().file.clone()).unwrap();
     assert_eq!(on_disk.data.tui.order, Some(Order::Name));
-    assert_eq!(on_disk.data.tui.columns.len(), COLUMNS.len());
+    assert_eq!(
+        on_disk.data.tui.columns.len(),
+        COLUMNS.len() - 2,
+        "path, url hidden"
+    );
     let app2 = App::new(on_disk, Global::default());
     assert_eq!((app2.order, shown(&app2)), (Order::Name, cols));
 
@@ -318,4 +329,108 @@ fn dashboard_order_and_columns() {
     assert!(!shown(&app).contains(&"description"));
     let on_disk = Workspace::load(&app.ws.lock().unwrap().file.clone()).unwrap();
     assert!(on_disk.data.tui.is_empty(), "defaults are not written");
+}
+
+#[test]
+fn edit_popup_fields_save_like_set() {
+    let (t, mut app) = app_with(2);
+    let file = app.ws.lock().unwrap().file.clone();
+    let on_disk = |path: &str| {
+        Workspace::load(&file)
+            .unwrap()
+            .repos()
+            .find(|r| r.path == path)
+            .cloned()
+            .unwrap()
+    };
+    let type_in = |app: &mut App, s: &str| {
+        app.key(Key::Enter);
+        assert!(app.edit_buf.is_some());
+        for _ in
+            0..App::edit_value(&app.current_repo().unwrap(), EDIT_FIELDS[app.edit_cursor]).len()
+        {
+            app.key(Key::Backspace);
+        }
+        for c in s.chars() {
+            app.key(Key::Char(c));
+        }
+        app.key(Key::Enter);
+        assert!(app.edit_buf.is_none());
+    };
+    app.key(Key::Char('e'));
+    assert_eq!(app.screen(), Screen::Edit);
+    // group, then name; q while typing is a letter, not quit
+    type_in(&mut app, "lab");
+    app.key(Key::Down);
+    type_in(&mut app, "quiet");
+    assert!(!app.quit);
+    let r = on_disk("o/repo0");
+    assert_eq!(
+        (r.group.as_deref(), r.name.as_str()),
+        (Some("lab"), "quiet")
+    );
+    assert_eq!(app.cursor, 0, "cursor follows the renamed repo");
+    // cursor keys: home, word jumps, left/right, delete
+    app.key(Key::Enter); // "quiet"
+    app.key(Key::Home);
+    app.key(Key::Char('x'));
+    app.key(Key::End);
+    app.key(Key::Left);
+    app.key(Key::Delete);
+    app.key(Key::WordLeft);
+    app.key(Key::Char('-'));
+    app.key(Key::WordRight);
+    app.key(Key::Right);
+    app.key(Key::Char('!'));
+    assert_eq!(app.edit_buf.as_deref(), Some("-xquie!"));
+    app.key(Key::Esc);
+    // empty name refused, esc cancels typing
+    app.key(Key::Enter);
+    for _ in 0..5 {
+        app.key(Key::Backspace);
+    }
+    app.key(Key::Enter);
+    assert_eq!(app.status_msg, "name cannot be empty");
+    assert_eq!(on_disk("o/repo0").name, "quiet");
+    app.key(Key::Enter);
+    app.key(Key::Char('x'));
+    app.key(Key::Esc);
+    assert_eq!(app.screen(), Screen::Edit);
+    assert_eq!(on_disk("o/repo0").name, "quiet");
+    // nickname, branch, description
+    app.key(Key::Down);
+    type_in(&mut app, "q");
+    app.key(Key::Down);
+    type_in(&mut app, "dev");
+    for _ in 0..3 {
+        app.key(Key::Down);
+    }
+    type_in(&mut app, "mine");
+    let r = on_disk("o/repo0");
+    assert_eq!(r.nickname.as_deref(), Some("q"));
+    assert_eq!(r.default_branch.as_deref(), Some("dev"));
+    assert!(r.description_custom && r.description.short == "mine");
+    // url must parse; ssh_url follows
+    app.key(Key::Up);
+    type_in(&mut app, "nonsense");
+    assert!(app.status_msg.contains("not a repo url"));
+    type_in(&mut app, "git@github.com:o/renamed.git");
+    let r = on_disk("o/repo0");
+    assert_eq!(r.url, "https://github.com/o/renamed");
+    assert_eq!(r.ssh_url.as_deref(), Some("git@github.com:o/renamed.git"));
+    // path: folder renamed on disk, entry follows, cursor stays on it
+    std::fs::create_dir_all(t.path().join("o/repo0")).unwrap();
+    app.key(Key::Up);
+    type_in(&mut app, "moved/repo0");
+    assert!(t.path().join("moved/repo0").is_dir() && !t.path().join("o/repo0").exists());
+    assert_eq!(app.current_path().map(String::as_str), Some("moved/repo0"));
+    assert_eq!(on_disk("moved/repo0").name, "quiet");
+    type_in(&mut app, "o/repo1");
+    assert!(
+        app.status_msg.starts_with("target exists"),
+        "{}",
+        app.status_msg
+    );
+    app.key(Key::Esc);
+    assert_eq!(app.screen(), Screen::Dashboard);
 }
