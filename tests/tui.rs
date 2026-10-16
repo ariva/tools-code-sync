@@ -134,7 +134,7 @@ fn progress_reducer_filters_and_dirty_round_trip() {
 #[test]
 fn settings_cycle_and_format_switch() {
     let (_t, mut app) = app_with(1);
-    app.key(Key::Char('e'));
+    app.key(Key::Char('o'));
     assert_eq!(app.screen(), Screen::Settings);
     assert_eq!(app.setting_value(0), "pull");
     app.key(Key::Enter);
@@ -242,8 +242,8 @@ fn every_screen_renders_headless() {
         (vec![Key::Char('c')], "changelog"),
         (vec![Key::Esc, Key::Esc, Key::Char('h')], "started"),
         (vec![Key::Esc, Key::Char('w')], "repos  last sync"),
-        (vec![Key::Esc, Key::Char('e')], "concurrency"),
-        (vec![Key::Esc, Key::Char('O')], "[ ]    description"),
+        (vec![Key::Esc, Key::Char('o')], "concurrency"),
+        (vec![Key::Esc, Key::Char('C')], "[ ]    description"),
     ] {
         for k in keys {
             app.key(k);
@@ -282,7 +282,7 @@ fn dashboard_order_and_columns() {
     let shown = |app: &App| app.visible_columns().collect::<Vec<_>>();
     assert!(shown(&app).contains(&"nickname") && !shown(&app).contains(&"description"));
 
-    app.key(Key::Char('O'));
+    app.key(Key::Char('C'));
     assert_eq!(app.screen(), Screen::Columns);
     app.key(Key::Right); // row 0: order group -> name
     assert_eq!(app.order, Order::Name);
@@ -311,7 +311,7 @@ fn dashboard_order_and_columns() {
     assert_eq!((app2.order, shown(&app2)), (Order::Name, cols));
 
     // r: back to the defaults
-    app.key(Key::Char('O'));
+    app.key(Key::Char('C'));
     app.key(Key::Char('r'));
     assert_eq!(app.order, Order::Group);
     assert_eq!(app.rows, vec!["o/repo2", "o/repo0", "o/repo1"]);

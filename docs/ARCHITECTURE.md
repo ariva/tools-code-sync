@@ -21,7 +21,7 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | `src/tui/dashboard.rs` | repo table (visible columns in the user's order), detail popup, dirty prompt popup |
 | `src/tui/progress.rs` | sync progress popup: counters, filtered lines, changelog |
 | `src/tui/workspaces.rs` | workspaces popup and history popup |
-| `src/tui/settings.rs` | settings popup and the `O` columns popup |
+| `src/tui/settings.rs` | settings popup and the `C` columns popup |
 
 Tests: `tests/config.rs` (round trip JSON and TOML, precedence, walk-up,
 resolve order, absorb), `tests/git.rs` (porcelain parser; clone/fetch/pull/
@@ -75,7 +75,7 @@ others continue.
   share it; default: grouped repos first, by group then name).
 - **Dashboard columns** are a workspace preference: `[tui] order` and
   `[tui] columns` (visible names in display order) in the workspace file,
-  written by the `O` popup, omitted while at the defaults. `name` cannot be
+  written by the `C` popup, omitted while at the defaults. `name` cannot be
   hidden; `description` is opt-in. `ponytail: column widths are a fixed
   match on the name; no per-user width setting.`
 - **Formats by extension**: one struct, `serde_json` or `toml` chosen by the

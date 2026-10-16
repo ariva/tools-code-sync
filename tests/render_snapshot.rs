@@ -51,9 +51,9 @@ fn print_dashboard() {
     let mut term = ratatui::Terminal::new(TestBackend::new(150, 12)).unwrap();
     for screen in [
         vec![],
-        vec![Key::Char('e')],
+        vec![Key::Char('o')],
         vec![Key::Esc, Key::Enter],
-        vec![Key::Esc, Key::Char('O')],
+        vec![Key::Esc, Key::Char('C')],
     ] {
         for k in screen {
             app.key(k);

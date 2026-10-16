@@ -96,7 +96,7 @@ pub const SETTINGS: [&str; 6] = [
     "dry_run",
 ];
 
-/// Every dashboard column, in the order the `O` popup lists them when nothing is saved.
+/// Every dashboard column, in the order the `C` popup lists them when nothing is saved.
 pub const COLUMNS: [&str; 11] = [
     "group",
     "name",
@@ -134,7 +134,7 @@ pub struct App {
     pub order: Order,
     /// Every column with its visibility, in display order (`[tui] columns`).
     pub columns: Vec<(&'static str, bool)>,
-    /// Row in the `O` popup: 0 = order, then one per column.
+    /// Row in the `C` popup: 0 = order, then one per column.
     pub col_cursor: usize,
     pub dry_run: bool,
     pub status_msg: String,
@@ -251,7 +251,7 @@ impl App {
         }
     }
 
-    /// `O` popup: row 0 cycles the order, any other row toggles that column.
+    /// `C` popup: row 0 cycles the order, any other row toggles that column.
     fn edit_columns(&mut self, dir: i32) {
         if self.col_cursor == 0 {
             let i = Order::ALL
@@ -704,8 +704,8 @@ impl App {
             }
             Key::Char('h') => self.push(Screen::History),
             Key::Char('w') => self.push(Screen::Workspaces),
-            Key::Char('e') => self.push(Screen::Settings),
-            Key::Char('O') => {
+            Key::Char('o') => self.push(Screen::Settings),
+            Key::Char('C') => {
                 self.col_cursor = 0;
                 self.push(Screen::Columns)
             }
@@ -911,7 +911,7 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  e settings  O columns  q quit"
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  o settings  C columns  q quit"
             }
             Screen::Detail => "d on_dirty  u auth  o open folder  esc back",
             Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",

@@ -410,7 +410,7 @@ impl Order {
     }
 }
 
-/// Dashboard preferences (`O` in the TUI), kept in the workspace file under `[tui]`.
+/// Dashboard preferences (`C` in the TUI), kept in the workspace file under `[tui]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tui {
     #[serde(default, skip_serializing_if = "Option::is_none")]

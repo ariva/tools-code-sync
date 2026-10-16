@@ -22,7 +22,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     f.render_stateful_widget(list, inner, &mut st);
 }
 
-/// `O`: sort order on the first row, then every column with its on/off flag, in display order.
+/// `C`: sort order on the first row, then every column with its on/off flag, in display order.
 pub fn draw_columns(f: &mut Frame, app: &App, area: Rect) {
     let inner = clear_block(f, area, "columns (this workspace)");
     let items: Vec<ListItem> = std::iter::once(format!("order  {}", app.order.name()))

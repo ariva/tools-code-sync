@@ -218,7 +218,7 @@ dashboard with its dry-run setting on. Other commands ignore it.
 same order as `list` (grouped repos first, by group then name; ungrouped
 after): sync flag, group, name, nickname, state, branch, ahead/behind, local
 changes (`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`.
-`description` is off until you turn it on with `O`.
+`description` is off until you turn it on with `C`.
 
 | key | action |
 |---|---|
@@ -234,8 +234,8 @@ changes (`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`.
 | `p` | progress popup: `a` all, `u` updated, `x` failed, `k` skipped, `c` changelog of new commits |
 | `h` | history of runs |
 | `w` | workspaces: `enter` switch, `d` set default |
-| `e` | settings: sync_mode, on_dirty, concurrency, auth, format, dry_run |
-| `O` | columns: first row cycles the sort order (`left`/`right`, same choices as `list --order`), the others toggle a column with `space`; `u`/`d` move a column, `r` back to the defaults. Saved per workspace under `[tui]` |
+| `o` | settings: sync_mode, on_dirty, concurrency, auth, format, dry_run |
+| `C` | columns: first row cycles the sort order (`left`/`right`, same choices as `list --order`), the others toggle a column with `space`; `u`/`d` move a column, `r` back to the defaults. Saved per workspace under `[tui]` |
 | `q` | quit (a running sync keeps going until its current repos finish) |
 
 A dirty repo without a stored answer pauses only that repo and opens a
@@ -288,7 +288,7 @@ file, the folder's absolute path for a global one. Top-level `auth`,
 `structure`, `concurrency`, `sync_mode`, `on_dirty`, `clone`, `filters`
 override the global defaults for this workspace. A `[tui]` table
 (`order = "name"`, `columns = ["name", "state", ...]`) appears once the
-dashboard's `O` popup was used. Same keys in JSON:
+dashboard's `C` popup was used. Same keys in JSON:
 
 ```json
 {
