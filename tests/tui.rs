@@ -3,7 +3,7 @@ mod common;
 use code_sync::config::*;
 use code_sync::history::Run;
 use code_sync::sync::SyncEvent;
-use code_sync::tui::app::{Filter, SETTINGS, Screen};
+use code_sync::tui::app::{COLUMNS, Filter, SETTINGS, Screen};
 use code_sync::tui::{App, Key, Msg};
 use common::*;
 
@@ -229,8 +229,12 @@ fn every_screen_renders_headless() {
     };
     let dash = shot(&app);
     assert!(
-        dash.contains("repo0") && dash.contains("alpha tool") && dash.contains("~2"),
+        dash.contains("nickname") && dash.contains("repo0") && dash.contains("~2"),
         "{dash}"
+    );
+    assert!(
+        !dash.contains("alpha tool"),
+        "description is off by default"
     );
     for (keys, needle) in [
         (vec![Key::Enter], "on_dirty"),
@@ -239,6 +243,7 @@ fn every_screen_renders_headless() {
         (vec![Key::Esc, Key::Esc, Key::Char('h')], "started"),
         (vec![Key::Esc, Key::Char('w')], "repos  last sync"),
         (vec![Key::Esc, Key::Char('e')], "concurrency"),
+        (vec![Key::Esc, Key::Char('O')], "[ ]    description"),
     ] {
         for k in keys {
             app.key(k);
@@ -257,4 +262,60 @@ fn every_screen_renders_headless() {
         reply: rtx,
     });
     assert!(shot(&app).contains("uncommitted changes"));
+}
+
+#[test]
+fn dashboard_order_and_columns() {
+    let (_t, mut app) = app_with(3);
+    {
+        let mut ws = app.ws.lock().unwrap();
+        ws.find_repo_mut("o/repo2").unwrap().group = Some("lab".into());
+        ws.find_repo_mut("o/repo1").unwrap().nickname = Some("one".into());
+        ws.save().unwrap();
+    }
+    app.reload();
+    assert_eq!(
+        app.rows,
+        vec!["o/repo2", "o/repo0", "o/repo1"],
+        "grouped first, then by name, like `list`"
+    );
+    let shown = |app: &App| app.visible_columns().collect::<Vec<_>>();
+    assert!(shown(&app).contains(&"nickname") && !shown(&app).contains(&"description"));
+
+    app.key(Key::Char('O'));
+    assert_eq!(app.screen(), Screen::Columns);
+    app.key(Key::Right); // row 0: order group -> name
+    assert_eq!(app.order, Order::Name);
+    assert_eq!(app.rows, vec!["o/repo0", "o/repo1", "o/repo2"]);
+    for _ in 0..COLUMNS.len() {
+        app.key(Key::Down); // last row: description
+    }
+    app.key(Key::Char(' '));
+    assert!(shown(&app).contains(&"description"));
+    app.key(Key::Char('u'));
+    let cols = shown(&app);
+    assert_eq!(cols[cols.len() - 2], "description", "moved above dirty");
+    while app.columns[app.col_cursor - 1].0 != "name" {
+        app.key(Key::Up);
+    }
+    app.key(Key::Char(' '));
+    assert!(shown(&app).contains(&"name"), "name cannot be hidden");
+    app.key(Key::Esc);
+    assert_eq!(app.screen(), Screen::Dashboard);
+
+    // saved in the workspace file and read back
+    let on_disk = Workspace::load(&app.ws.lock().unwrap().file.clone()).unwrap();
+    assert_eq!(on_disk.data.tui.order, Some(Order::Name));
+    assert_eq!(on_disk.data.tui.columns.len(), COLUMNS.len());
+    let app2 = App::new(on_disk, Global::default());
+    assert_eq!((app2.order, shown(&app2)), (Order::Name, cols));
+
+    // r: back to the defaults
+    app.key(Key::Char('O'));
+    app.key(Key::Char('r'));
+    assert_eq!(app.order, Order::Group);
+    assert_eq!(app.rows, vec!["o/repo2", "o/repo0", "o/repo1"]);
+    assert!(!shown(&app).contains(&"description"));
+    let on_disk = Workspace::load(&app.ws.lock().unwrap().file.clone()).unwrap();
+    assert!(on_disk.data.tui.is_empty(), "defaults are not written");
 }

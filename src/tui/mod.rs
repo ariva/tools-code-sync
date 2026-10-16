@@ -72,6 +72,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Screen::History => workspaces::draw_history(f, app, popup(body, 80, 60)),
         Screen::Workspaces => workspaces::draw(f, app, popup(body, 80, 60)),
         Screen::Settings => settings::draw(f, app, popup(body, 60, 50)),
+        Screen::Columns => settings::draw_columns(f, app, popup(body, 50, 70)),
     }
     let msg = if app.status_msg.is_empty() {
         app.footer().to_string()

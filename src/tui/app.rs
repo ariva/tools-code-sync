@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 
-use crate::config::{self, Auth, Format, Global, OnDirty, Repo, State, SyncMode, Workspace};
+use crate::config::{
+    self, Auth, Format, Global, OnDirty, Order, Repo, State, SyncMode, Tui, Workspace,
+};
 use crate::git::{self, Status};
 use crate::history::{self, Run};
 use crate::sync::{self, SyncEvent};
@@ -22,6 +24,7 @@ pub enum Screen {
     History,
     Workspaces,
     Settings,
+    Columns,
 }
 
 /// Everything that reaches the UI thread from workers.
@@ -93,6 +96,25 @@ pub const SETTINGS: [&str; 6] = [
     "dry_run",
 ];
 
+/// Every dashboard column, in the order the `O` popup lists them when nothing is saved.
+pub const COLUMNS: [&str; 11] = [
+    "group",
+    "name",
+    "nickname",
+    "state",
+    "branch",
+    "+/-",
+    "changes",
+    "updated",
+    "hash",
+    "dirty",
+    "description",
+];
+/// Shown until the user picks otherwise; `description` is opt-in.
+const DEFAULT_COLUMNS: [&str; 10] = [
+    "group", "name", "nickname", "state", "branch", "+/-", "changes", "updated", "hash", "dirty",
+];
+
 pub struct App {
     pub ws: Arc<Mutex<Workspace>>,
     pub global: Global,
@@ -108,6 +130,12 @@ pub struct App {
     pub history: Vec<Run>,
     pub ws_cursor: usize,
     pub settings_cursor: usize,
+    /// Dashboard sort order (`[tui] order` in the workspace file).
+    pub order: Order,
+    /// Every column with its visibility, in display order (`[tui] columns`).
+    pub columns: Vec<(&'static str, bool)>,
+    /// Row in the `O` popup: 0 = order, then one per column.
+    pub col_cursor: usize,
     pub dry_run: bool,
     pub status_msg: String,
     pub listing: bool,
@@ -133,6 +161,9 @@ impl App {
             history: vec![],
             ws_cursor: 0,
             settings_cursor: 0,
+            order: Order::Group,
+            columns: vec![],
+            col_cursor: 0,
             dry_run: false,
             status_msg: String::new(),
             listing: false,
@@ -156,11 +187,11 @@ impl App {
         }
     }
 
-    /// Rebuild rows from the workspace and the search string.
+    /// Rebuild rows from the workspace and the search string, sorted like `list --order`.
     pub fn rebuild_rows(&mut self) {
         let ws = self.ws.lock().unwrap();
         let q = self.search.to_lowercase();
-        self.rows = ws
+        let mut rows: Vec<&Repo> = ws
             .data
             .groups
             .iter()
@@ -177,13 +208,84 @@ impl App {
                     || g.url.to_lowercase().contains(&q)
                     || r.description.short.to_lowercase().contains(&q)
             })
-            .map(|(_, r)| r.path.clone())
+            .map(|(_, r)| r)
             .collect();
+        self.order.sort(&mut rows);
+        self.rows = rows.iter().map(|r| r.path.clone()).collect();
         self.cursor = self.cursor.min(self.rows.len().saturating_sub(1));
+    }
+
+    /// Order and columns from the workspace file; saved names first, hidden ones after.
+    fn load_prefs(&mut self) {
+        let t = self.ws.lock().unwrap().data.tui.clone();
+        self.order = t.order.unwrap_or_default();
+        let shown: Vec<&str> = if t.columns.is_empty() {
+            DEFAULT_COLUMNS.to_vec()
+        } else {
+            t.columns.iter().map(String::as_str).collect()
+        };
+        self.columns = shown
+            .iter()
+            .filter_map(|s| COLUMNS.iter().find(|c| c == &s).map(|c| (*c, true)))
+            .chain(
+                COLUMNS
+                    .iter()
+                    .filter(|c| !shown.contains(c))
+                    .map(|c| (*c, false)),
+            )
+            .collect();
+    }
+
+    pub fn visible_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.columns.iter().filter(|(_, on)| *on).map(|(c, _)| *c)
+    }
+
+    fn save_prefs(&mut self) {
+        let mut ws = self.ws.lock().unwrap();
+        ws.data.tui = Tui {
+            order: Some(self.order),
+            columns: self.visible_columns().map(String::from).collect(),
+        };
+        if let Err(e) = ws.save() {
+            self.status_msg = format!("save failed: {e}");
+        }
+    }
+
+    /// `O` popup: row 0 cycles the order, any other row toggles that column.
+    fn edit_columns(&mut self, dir: i32) {
+        if self.col_cursor == 0 {
+            let i = Order::ALL
+                .iter()
+                .position(|o| *o == self.order)
+                .unwrap_or(0) as i32;
+            self.order = Order::ALL[(i + dir).rem_euclid(Order::ALL.len() as i32) as usize];
+        } else if let Some(c) = self.columns.get_mut(self.col_cursor - 1) {
+            if c.0 == "name" {
+                self.status_msg = "name is always shown".into();
+                return;
+            }
+            c.1 = !c.1;
+        }
+        self.save_prefs();
+        self.rebuild_rows();
+    }
+
+    fn move_column(&mut self, dir: i32) {
+        let Some(i) = self.col_cursor.checked_sub(1) else {
+            return;
+        };
+        let j = i as i32 + dir;
+        if j < 0 || j as usize >= self.columns.len() {
+            return;
+        }
+        self.columns.swap(i, j as usize);
+        self.col_cursor = j as usize + 1;
+        self.save_prefs();
     }
 
     /// Rows, history and git statuses after the workspace changed.
     pub fn reload(&mut self) {
+        self.load_prefs();
         self.rebuild_rows();
         self.history = history::read(&self.ws.lock().unwrap().history_file());
         self.refresh_statuses();
@@ -571,7 +673,9 @@ impl App {
                 Key::Char('s') => self.start_sync(false, None),
                 _ => {}
             },
-            Screen::History | Screen::Workspaces | Screen::Settings => self.key_list(k),
+            Screen::History | Screen::Workspaces | Screen::Settings | Screen::Columns => {
+                self.key_list(k)
+            }
         }
     }
 
@@ -601,6 +705,10 @@ impl App {
             Key::Char('h') => self.push(Screen::History),
             Key::Char('w') => self.push(Screen::Workspaces),
             Key::Char('e') => self.push(Screen::Settings),
+            Key::Char('O') => {
+                self.col_cursor = 0;
+                self.push(Screen::Columns)
+            }
             Key::Esc => {
                 self.search.clear();
                 self.rebuild_rows();
@@ -636,6 +744,25 @@ impl App {
             }
             (Screen::Settings, Key::Enter | Key::Right | Key::Char(' ')) => self.cycle_setting(1),
             (Screen::Settings, Key::Left) => self.cycle_setting(-1),
+            (Screen::Columns, Key::Up) => self.col_cursor = self.col_cursor.saturating_sub(1),
+            (Screen::Columns, Key::Down) => {
+                self.col_cursor = (self.col_cursor + 1).min(self.columns.len())
+            }
+            (Screen::Columns, Key::Enter | Key::Right | Key::Char(' ')) => self.edit_columns(1),
+            (Screen::Columns, Key::Left) => self.edit_columns(-1),
+            (Screen::Columns, Key::Char('u')) => self.move_column(-1),
+            (Screen::Columns, Key::Char('d')) => self.move_column(1),
+            (Screen::Columns, Key::Char('r')) => {
+                // defaults are not written: the `[tui]` table goes away
+                let mut ws = self.ws.lock().unwrap();
+                ws.data.tui = Tui::default();
+                if let Err(e) = ws.save() {
+                    self.status_msg = format!("save failed: {e}");
+                }
+                drop(ws);
+                self.load_prefs();
+                self.rebuild_rows();
+            }
             _ => {}
         }
     }
@@ -784,7 +911,7 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  e settings  q quit"
+                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  h history  w workspaces  e settings  O columns  q quit"
             }
             Screen::Detail => "d on_dirty  u auth  o open folder  esc back",
             Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",
@@ -794,6 +921,9 @@ impl App {
             Screen::History => "esc back  q quit",
             Screen::Workspaces => "enter switch  d set default  esc back",
             Screen::Settings => "up/down pick  enter/right next  left previous  esc back",
+            Screen::Columns => {
+                "up/down pick  space toggle  left/right order  u/d move column  r reset  esc back"
+            }
         }
     }
 }

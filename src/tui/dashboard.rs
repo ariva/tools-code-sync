@@ -31,19 +31,17 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             format!("  filter: {}", app.search)
         }
     );
-    let header = Row::new([
-        "",
-        "name",
-        "state",
-        "branch",
-        "+/-",
-        "changes",
-        "updated",
-        "hash",
-        "dirty",
-        "description",
-    ])
-    .style(Style::default().add_modifier(Modifier::BOLD));
+    let cols: Vec<&str> = app.visible_columns().collect();
+    let header = Row::new(std::iter::once("").chain(cols.iter().copied()))
+        .style(Style::default().add_modifier(Modifier::BOLD));
+    // group / nickname columns are as wide as their longest value
+    let (wg, wk) = ws.repos().fold((5, 8), |(g, k), r| {
+        (
+            g.max(r.group.as_deref().map_or(0, str::len)),
+            k.max(r.nickname.as_deref().map_or(0, str::len)),
+        )
+    });
+    let dash = |s: &Option<String>| s.clone().unwrap_or("-".into());
     let rows: Vec<Row> = app
         .rows
         .iter()
@@ -61,41 +59,49 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                 }
                 None => ("…".into(), "".into(), "".into()),
             };
-            Row::new(vec![
-                Cell::from(if r.sync { "[x]" } else { "[ ]" }),
-                Cell::from(r.name.clone()),
-                Cell::from(Span::styled(
-                    r.state.name(),
-                    Style::default().fg(state_color(r.state)),
-                )),
-                Cell::from(branch),
-                Cell::from(ab),
-                Cell::from(changes),
-                Cell::from(
-                    r.updated_at
-                        .as_deref()
-                        .map(|d| d[..d.len().min(16)].replace('T', " "))
-                        .unwrap_or("-".into()),
-                ),
-                Cell::from(r.hash8().to_string()),
-                Cell::from(r.on_dirty.map(|o| o.name()).unwrap_or("?")),
-                Cell::from(r.description.short.clone()),
-            ])
+            let cell = |c: &str| -> Cell {
+                match c {
+                    "group" => Cell::from(dash(&r.group)),
+                    "name" => Cell::from(r.name.clone()),
+                    "nickname" => Cell::from(dash(&r.nickname)),
+                    "state" => Cell::from(Span::styled(
+                        r.state.name(),
+                        Style::default().fg(state_color(r.state)),
+                    )),
+                    "branch" => Cell::from(branch.clone()),
+                    "+/-" => Cell::from(ab.clone()),
+                    "changes" => Cell::from(changes.clone()),
+                    "updated" => Cell::from(
+                        r.updated_at
+                            .as_deref()
+                            .map(|d| d[..d.len().min(16)].replace('T', " "))
+                            .unwrap_or("-".into()),
+                    ),
+                    "hash" => Cell::from(r.hash8().to_string()),
+                    "dirty" => Cell::from(r.on_dirty.map(|o| o.name()).unwrap_or("?")),
+                    _ => Cell::from(r.description.short.clone()),
+                }
+            };
+            Row::new(
+                std::iter::once(Cell::from(if r.sync { "[x]" } else { "[ ]" }))
+                    .chain(cols.iter().map(|c| cell(c))),
+            )
         })
         .collect();
     drop(ws);
-    let widths = [
-        Constraint::Length(3),
-        Constraint::Min(18),
-        Constraint::Length(12),
-        Constraint::Length(12),
-        Constraint::Length(5),
-        Constraint::Length(10),
-        Constraint::Length(16),
-        Constraint::Length(8),
-        Constraint::Length(5),
-        Constraint::Min(10),
-    ];
+    let widths: Vec<Constraint> = std::iter::once(Constraint::Length(3))
+        .chain(cols.iter().map(|c| match *c {
+            "name" => Constraint::Min(18),
+            "description" => Constraint::Min(10),
+            "group" => Constraint::Length(wg as u16),
+            "nickname" => Constraint::Length(wk as u16),
+            "state" | "branch" => Constraint::Length(12),
+            "+/-" | "dirty" => Constraint::Length(5),
+            "changes" => Constraint::Length(10),
+            "updated" => Constraint::Length(16),
+            _ => Constraint::Length(8),
+        }))
+        .collect();
     let table = Table::new(rows, widths)
         .header(header)
         .block(Block::bordered().title(title))

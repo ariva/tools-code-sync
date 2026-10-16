@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand};
 use code_sync::config::{
-    self, Auth, Format, Global, Kind, OnDirty, Repo, State, SyncMode, Workspace,
+    self, Auth, Format, Global, Kind, OnDirty, Order, Repo, State, SyncMode, Workspace,
 };
 use code_sync::{git, github, history, sync, tui};
 use std::io::IsTerminal;
@@ -405,18 +405,6 @@ enum Cmd {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum Order {
-    Group,
-    Name,
-    Nickname,
-    State,
-    Synced,
-    Path,
-    Url,
-    File,
 }
 
 #[derive(Subcommand)]
@@ -1943,25 +1931,7 @@ fn list_ws(
         .repos()
         .filter(|r| names.is_empty() || keys.contains(&r.path))
         .collect();
-    let key = |r: &Repo| -> String {
-        match order {
-            // grouped rows first, in group order, then by name; ungrouped last
-            Order::Group => match &r.group {
-                Some(g) => format!("0{}\n{}", g.to_lowercase(), r.name.to_lowercase()),
-                None => format!("1{}", r.name.to_lowercase()),
-            },
-            Order::Name => r.name.to_lowercase(),
-            Order::Nickname => r.nickname.as_deref().unwrap_or("").to_lowercase(),
-            Order::State => r.state.name().to_string(),
-            Order::Synced => r.updated_at.clone().unwrap_or_default(),
-            Order::Path => r.path.to_lowercase(),
-            Order::Url => r.url.to_lowercase(),
-            Order::File => String::new(),
-        }
-    };
-    if order != Order::File {
-        rows.sort_by_cached_key(|r| key(r)); // stable: ties keep file order
-    }
+    order.sort(&mut rows);
     if desc {
         rows.reverse();
     }

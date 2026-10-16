@@ -214,16 +214,18 @@ dashboard with its dry-run setting on. Other commands ignore it.
 
 ## Dashboard
 
-`code-sync` with no command (or `select`, `tui`). One row per repo:
-sync flag, name, state, branch, ahead/behind, local changes
-(`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`, description.
+`code-sync` with no command (or `select`, `tui`). One row per repo, in the
+same order as `list` (grouped repos first, by group then name; ungrouped
+after): sync flag, group, name, nickname, state, branch, ahead/behind, local
+changes (`+staged ~unstaged ?untracked`), last sync, commit, `on_dirty`.
+`description` is off until you turn it on with `O`.
 
 | key | action |
 |---|---|
 | `↑` `↓` | move |
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
-| `/` | filter by name, owner URL, description; `enter` keeps, `esc` clears |
+| `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
 | `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `o` open folder |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
@@ -233,6 +235,7 @@ sync flag, name, state, branch, ahead/behind, local changes
 | `h` | history of runs |
 | `w` | workspaces: `enter` switch, `d` set default |
 | `e` | settings: sync_mode, on_dirty, concurrency, auth, format, dry_run |
+| `O` | columns: first row cycles the sort order (`left`/`right`, same choices as `list --order`), the others toggle a column with `space`; `u`/`d` move a column, `r` back to the defaults. Saved per workspace under `[tui]` |
 | `q` | quit (a running sync keeps going until its current repos finish) |
 
 A dirty repo without a stored answer pauses only that repo and opens a
@@ -283,7 +286,9 @@ nearest `code-sync.toml` / `code-sync.json` (`init --local`), else uses the
 default workspace. `root` is where the repo paths start: `"."` for a local
 file, the folder's absolute path for a global one. Top-level `auth`,
 `structure`, `concurrency`, `sync_mode`, `on_dirty`, `clone`, `filters`
-override the global defaults for this workspace. Same keys in JSON:
+override the global defaults for this workspace. A `[tui]` table
+(`order = "name"`, `columns = ["name", "state", ...]`) appears once the
+dashboard's `O` popup was used. Same keys in JSON:
 
 ```json
 {

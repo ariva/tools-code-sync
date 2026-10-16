@@ -350,6 +350,82 @@ pub struct Group {
     pub repos: Vec<Repo>,
 }
 
+/// Sort order of `list` and the dashboard; `File` keeps the workspace order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Order {
+    #[default]
+    Group,
+    Name,
+    Nickname,
+    State,
+    Synced,
+    Path,
+    Url,
+    File,
+}
+
+impl Order {
+    pub const ALL: [Order; 8] = [
+        Order::Group,
+        Order::Name,
+        Order::Nickname,
+        Order::State,
+        Order::Synced,
+        Order::Path,
+        Order::Url,
+        Order::File,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Order::Group => "group",
+            Order::Name => "name",
+            Order::Nickname => "nickname",
+            Order::State => "state",
+            Order::Synced => "synced",
+            Order::Path => "path",
+            Order::Url => "url",
+            Order::File => "file",
+        }
+    }
+    /// Stable sort, so ties keep the file order; `File` sorts nothing.
+    pub fn sort(self, rows: &mut [&Repo]) {
+        if self == Order::File {
+            return;
+        }
+        rows.sort_by_cached_key(|r| match self {
+            // grouped rows first, in group order, then by name; ungrouped last
+            Order::Group => match &r.group {
+                Some(g) => format!("0{}\n{}", g.to_lowercase(), r.name.to_lowercase()),
+                None => format!("1{}", r.name.to_lowercase()),
+            },
+            Order::Name => r.name.to_lowercase(),
+            Order::Nickname => r.nickname.as_deref().unwrap_or("").to_lowercase(),
+            Order::State => r.state.name().to_string(),
+            Order::Synced => r.updated_at.clone().unwrap_or_default(),
+            Order::Path => r.path.to_lowercase(),
+            Order::Url => r.url.to_lowercase(),
+            Order::File => String::new(),
+        });
+    }
+}
+
+/// Dashboard preferences (`O` in the TUI), kept in the workspace file under `[tui]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tui {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Order>,
+    /// Visible columns in display order; empty means the default set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+}
+
+impl Tui {
+    pub fn is_empty(&self) -> bool {
+        *self == Tui::default()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceFile {
     #[serde(default = "one")]
@@ -362,6 +438,8 @@ pub struct WorkspaceFile {
     pub last_synced: Option<String>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default, skip_serializing_if = "Tui::is_empty")]
+    pub tui: Tui,
 }
 
 fn dot() -> String {
@@ -376,6 +454,7 @@ impl Default for WorkspaceFile {
             opts: Opts::default(),
             last_synced: None,
             groups: vec![],
+            tui: Tui::default(),
         }
     }
 }

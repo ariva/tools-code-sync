@@ -19,6 +19,8 @@ fn print_dashboard() {
     r.updated_at = Some("2026-10-10T14:05:12Z".into());
     r.state = State::UpToDate;
     r.on_dirty = Some(OnDirty::Fetch);
+    r.group = Some("tools".into());
+    r.nickname = Some("procs".into());
     g.repos.push(r);
     let mut r2 = Repo::new(
         "tools-code-sync",
@@ -47,7 +49,12 @@ fn print_dashboard() {
         status: None,
     });
     let mut term = ratatui::Terminal::new(TestBackend::new(150, 12)).unwrap();
-    for screen in [vec![], vec![Key::Char('e')], vec![Key::Esc, Key::Enter]] {
+    for screen in [
+        vec![],
+        vec![Key::Char('e')],
+        vec![Key::Esc, Key::Enter],
+        vec![Key::Esc, Key::Char('O')],
+    ] {
         for k in screen {
             app.key(k);
         }

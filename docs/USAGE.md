@@ -30,7 +30,7 @@ code-sync add https://github.com/o/r --structure tools/r   # one repo, exact fol
 ## Daily
 
 ```bash
-code-sync                       # dashboard: space toggles sync, s/S sync, P push, e settings, w workspaces
+code-sync                       # dashboard: space toggles sync, s/S sync, P push, e settings, O columns, w workspaces
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path

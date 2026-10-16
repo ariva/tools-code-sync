@@ -1,4 +1,4 @@
-//! Settings popup: workspace-level overrides, saved on change.
+//! Settings and columns popups: workspace-level overrides, saved on change.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -19,5 +19,23 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
         .highlight_symbol("> ");
     let mut st = ListState::default().with_selected(Some(app.settings_cursor));
+    f.render_stateful_widget(list, inner, &mut st);
+}
+
+/// `O`: sort order on the first row, then every column with its on/off flag, in display order.
+pub fn draw_columns(f: &mut Frame, app: &App, area: Rect) {
+    let inner = clear_block(f, area, "columns (this workspace)");
+    let items: Vec<ListItem> = std::iter::once(format!("order  {}", app.order.name()))
+        .chain(
+            app.columns
+                .iter()
+                .map(|(c, on)| format!("{}    {c}", if *on { "[x]" } else { "[ ]" })),
+        )
+        .map(ListItem::new)
+        .collect();
+    let list = List::new(items)
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
+        .highlight_symbol("> ");
+    let mut st = ListState::default().with_selected(Some(app.col_cursor));
     f.render_stateful_widget(list, inner, &mut st);
 }
