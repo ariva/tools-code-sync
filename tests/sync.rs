@@ -323,4 +323,34 @@ fn move_into_another_workspace_carries_the_entry() {
     );
     assert_eq!(dst.data.groups[0].kind, Kind::Single);
     assert_eq!(dst.data.groups[0].url, r.url);
+
+    // a clone that already sits under the other root, recorded by its absolute path: the
+    // target is the folder itself, so the entry moves and nothing is renamed or skipped
+    let mut src = Workspace::load(&ws.file).unwrap();
+    let there = other_root.join("tools/repo");
+    src.group_mut("local", Kind::Dir).repos.push(Repo::new(
+        "repo",
+        &bare.to_string_lossy(),
+        &there.to_string_lossy(),
+    ));
+    let sel: Vec<&Repo> = src.repos().collect();
+    let p = move_plan(&src, &other_root, &sel, Some("tools"), None);
+    assert_eq!(
+        (p[0].to.as_str(), p[0].skip.as_deref()),
+        ("tools/repo", None),
+        "{p:?}"
+    );
+    let mut dst = Workspace::load(&other.file).unwrap();
+    assert_eq!(move_repos(&mut src, Some(&mut dst), &p).unwrap(), 1);
+    assert!(there.join(".git").exists(), "folder untouched");
+    assert_eq!(Workspace::load(&src.file).unwrap().repo_count(), 0);
+    // in one workspace the same path is a no-op, reported as such
+    let p = move_plan(
+        &dst,
+        &other_root,
+        &dst.repos().collect::<Vec<_>>(),
+        Some("tools"),
+        None,
+    );
+    assert_eq!(p[0].skip.as_deref(), Some("already at tools/repo"));
 }

@@ -26,6 +26,8 @@ code-sync add https://github.com/o/r --structure tools/r   # one repo, exact fol
 
 `init` on a second folder named `lab` gets `lab-2.toml`;
 `--name` picks a name. `init --local` keeps `code-sync.toml` in the folder.
+Inside `~/code/lab` every command uses workspace `lab` without `-w`;
+outside every registered root the default workspace is used.
 
 ## Daily
 
@@ -36,12 +38,17 @@ code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask /
 code-sync sync alpha            # one repo, by name or path
 code-sync list                  # table: no. group name nickname state last-synced path url, grouped first then by name (no git); alias ls
 code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: name state synced path url file
-code-sync list --all-workspaces # same, one block per registered workspace
+code-sync list --all            # every registered workspace in one table, workspace first (alias --all-workspaces); `-l --all`
+code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words all must match
 code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
 code-sync push                  # repos ahead of upstream, plain push, asks first
 code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
+code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p push -l list -S status -r refresh -H history -u update -f faq
+code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
+code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
+code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
 ```
 
 A dirty repo met for the first time asks: `f` fetch only (default), `s`

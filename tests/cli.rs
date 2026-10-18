@@ -121,7 +121,20 @@ fn init_global_then_add_from_anywhere_and_sync() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("already covers"));
     let list = csync(&home, tmp.path(), &["workspace", "list"]);
-    assert!(list.contains("* ws ") && list.contains("  ws-2 "), "{list}");
+    assert!(
+        list.contains("*> w1   ws ") && list.contains("   w2   ws-2 "),
+        "ids in registry order, default = current from outside every root: {list}"
+    );
+    // inside a registered root that is not the default, that workspace is the current one
+    let list = csync(&home, &other, &["workspace", "list"]);
+    assert!(
+        list.contains("*  w1   ws ") && list.contains(" > w2   ws-2 "),
+        "{list}"
+    );
+    assert!(
+        csync(&home, &other, &["ls"]).starts_with("workspace ws-2\n"),
+        "commands in the folder use it without -w"
+    );
     // reruns are no-ops, in both folders
     csync(&home, &ws, &["init"]);
     assert!(csync(&home, &other, &["init"]).contains("ws-2.toml"));
@@ -168,6 +181,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "list",
         "ls",
         "--all-workspaces",
+        "--all",
         "--local",
         "--fetch-only",
         "--no-fetch",
@@ -177,9 +191,21 @@ fn completions_name_the_binary_and_cover_the_commands() {
         assert!(bash.contains(w), "bash script lacks {w:?}");
     }
     assert!(bash.contains("complete -F _code__sync"), "{bash}");
+    // dynamic parts: workspace names and ids from the binary, flag forms in the word lists
+    let dynamic = "$(code-sync workspace list --names 2>/dev/null)";
+    assert!(
+        bash.matches(dynamic).count() > 20
+            && bash.contains(&format!("{dynamic} -l -d -a -r"))
+            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -u -H -f -C"),
+        "{bash}"
+    );
     let zsh = csync(home.path(), home.path(), &["completions", "zsh"]);
     assert!(
         zsh.contains("#compdef code-sync")
+            && zsh.contains("_code-sync_workspaces() {")
+            && zsh.contains(":PATH|NAME|ID:_code-sync_workspaces'")
+            && zsh.contains("'::target:_code-sync_workspaces'")
+            && zsh.contains("':old -- Current name or path:_code-sync_workspaces'")
             && zsh.contains("json toml")
             && zsh.contains("\n'*:names")
             && !zsh.contains("'*::"),
@@ -188,6 +214,10 @@ fn completions_name_the_binary_and_cover_the_commands() {
     let fish = csync(home.path(), home.path(), &["completions", "fish"]);
     assert!(
         fish.contains("complete -c code-sync")
+            && fish.contains("-s w -l workspace -d ")
+            && fish.matches(" -r -f -a \"(code-sync workspace list --names 2>/dev/null)\"").count() > 15
+            && fish.contains("__fish_seen_subcommand_from default activate switch rename\" -f -a \"(code-sync workspace list --names 2>/dev/null)\"")
+            && fish.contains("    or begin\n        set -e cmd[-1]\n        argparse -s (__fish_code_sync_global_optspecs)")
             && fish.contains("https")
             && fish.contains("using_subcommand completions; and test (count (commandline -opc)) -eq 2\" -f -a \"bash"),
         "{fish}"
@@ -199,7 +229,9 @@ fn completions_name_the_binary_and_cover_the_commands() {
         .unwrap();
     let csync_bash = String::from_utf8_lossy(&out.stdout);
     assert!(
-        csync_bash.contains("complete -F _csync") && !csync_bash.contains("_code__sync"),
+        csync_bash.contains("complete -F _csync")
+            && !csync_bash.contains("_code__sync")
+            && csync_bash.contains("$(csync workspace list --names 2>/dev/null)"),
         "{csync_bash}"
     );
 }
@@ -327,14 +359,64 @@ fn ls_lists_the_file_without_git() {
         "{json}"
     );
     assert!(!run(&home, &ws, &["ls", "nope"]).status.success());
-    // every registered workspace, one block each
+    // every registered workspace: one table, workspace first, in registry order
     let other = ws.join("other");
     std::fs::create_dir_all(&other).unwrap();
     csync(&home, &other, &["init", "--no-default"]);
-    let out = csync(&home, &ws, &["list", "--all-workspaces"]);
-    assert_eq!(out.matches("workspace ").count(), 2, "{out}");
-    assert!(out.contains("workspace other"), "{out}");
-    let json = csync(&home, &ws, &["--json", "list", "--all-workspaces"]);
+    csync(
+        &home,
+        &other,
+        &["-w", "other", "add", ws.join("two").to_str().unwrap(), "-y"],
+    );
+    let out = csync(&home, &ws, &["list", "--all"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("no.  workspace "), "{out}");
+    assert_eq!(lines.len(), 1 + 2 + 1, "{out}");
+    assert!(
+        lines[1].starts_with("1    ws ") && lines[3].starts_with("3    other "),
+        "{out}"
+    );
+    assert_eq!(out, csync(&home, &ws, &["-l", "--all-workspaces"]));
+    // words: part of the workspace name or id, or of the repo name (case-insensitive, all words)
+    let rows = |args: &[&str]| -> Vec<String> {
+        csync(&home, &ws, args)
+            .lines()
+            .skip(1)
+            .map(|l| l.split_whitespace().take(4).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    assert_eq!(
+        rows(&["-l", "--all", "OTH"]),
+        ["1 other - two"],
+        "workspace part"
+    );
+    assert_eq!(
+        rows(&["-l", "--all", "w1"]),
+        ["1 ws - one", "2 ws - two"],
+        "workspace id"
+    );
+    assert_eq!(
+        rows(&["-l", "--all", "tw"]),
+        ["1 ws - two", "2 other - two"],
+        "repo part"
+    );
+    assert_eq!(
+        rows(&["-l", "--all", "tw", "oth"]),
+        ["1 other - two"],
+        "every word"
+    );
+    assert_eq!(
+        csync(&home, &ws, &["-l", "--all", "zzz"]).trim(),
+        "no repo or workspace matches \"zzz\""
+    );
+    let json = csync(&home, &ws, &["--json", "list", "--all", "oth"]);
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(
+        v["data"][0]["repos"].as_array().unwrap().is_empty()
+            && v["data"][1]["repos"][0]["name"] == "two",
+        "{json}"
+    );
+    let json = csync(&home, &ws, &["--json", "list", "--all"]);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert!(
         v["data"].is_array() && json.contains("\"workspace\": \"other\""),
@@ -416,12 +498,61 @@ fn json_envelope_on_every_command() {
         v["command"] == "workspace.list" && v["data"].is_array(),
         "{v}"
     );
+    // flag forms: `-l` is `list`, `-S` is `status`; bare `-w` is `workspace list`
+    let (v, _) = doc(&["--json", "-l"]);
+    assert!(
+        v["command"] == "list" && v["data"]["repos"].is_array(),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "-S"]);
+    assert!(v["command"] == "status" && v["data"].is_array(), "{v}");
+    let (v, _) = doc(&["--json", "-w"]);
+    assert!(
+        v["command"] == "workspace.list"
+            && v["data"][0]["name"] == "ws"
+            && v["data"][0]["id"] == "w1"
+            && v["data"][0]["current"] == true
+            && v["options"].as_object().unwrap().is_empty(),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "-w", "-l"]);
+    assert!(
+        v["command"] == "workspace.list" && v["data"].is_array(),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "workspace", "list", "--names"]);
+    assert_eq!(v["data"], serde_json::json!(["w1", "ws"]), "{v}");
+    assert_eq!(
+        csync(&home, &ws, &["workspace", "list", "--names"]),
+        "w1\nws\n",
+        "what completion offers after -w"
+    );
+    let (v, _) = doc(&["--json", "-w", "-d"]);
+    assert!(
+        v["command"] == "workspace.default"
+            && v["data"]["default"].as_str().unwrap().ends_with("ws.toml"),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "-w", "-a", "w1"]);
+    assert!(v["command"] == "workspace.default", "{v}");
+    // the id works wherever a name does
+    let (v, _) = doc(&["--json", "-w", "w1", "-l"]);
+    assert!(
+        v["command"] == "list" && v["workspace"].as_str().unwrap().ends_with("ws.toml"),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "workspace", "activate", "ws"]);
+    assert!(
+        v["command"] == "workspace.default"
+            && v["data"]["default"].as_str().unwrap().ends_with("ws.toml"),
+        "{v}"
+    );
     let (v, _) = doc(&["--json", "history", "-n", "1"]);
     assert!(
         v["options"]["n"] == 1 && v["data"].as_array().unwrap().len() == 1,
         "{v}"
     );
-    let (v, _) = doc(&["--json", "faq", "2.3"]);
+    let (v, _) = doc(&["--json", "-f", "2.3"]);
     assert!(
         v["command"] == "faq"
             && v["options"]["words"] == serde_json::json!(["2.3"])
@@ -568,7 +699,8 @@ fn workspace_rename_moves_file_history_and_registry() {
     assert!(dir.join("lab.toml").is_file() && !dir.join("ws.toml").exists());
     assert!(dir.join("lab.history.json").is_file());
     let list = csync(&home, &ws, &["workspace", "list"]);
-    assert!(list.starts_with("* lab"), "default follows: {list}");
+    assert!(list.starts_with("*> l1   lab"), "default follows: {list}");
+    assert!(csync(&home, &ws, &["-w", "l1", "list"]).contains("workspace lab"));
     assert!(csync(&home, &ws, &["-w", "lab", "list"]).contains("workspace lab"));
     assert!(
         !run(&home, &ws, &["workspace", "rename", "lab", "lab"])

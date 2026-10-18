@@ -9,14 +9,14 @@ can drive every module without a terminal. `code-sync` is `src/main.rs`;
 | file | role |
 |---|---|
 | `src/lib.rs` | module list, `now()` (RFC 3339 UTC) |
-| `src/config.rs` | `normalize()` (lexical `..` folding for paths that may not exist yet), `Global`, `WorkspaceFile`, `Workspace`, `Opts` (overridable knobs, all `Option`), enums `Format`/`Auth`/`SyncMode`/`OnDirty`/`State`/`Kind`; load/save by extension (JSON or TOML, atomic `.tmp` + rename); walk-up lookup; `resolve()` for `-C`/`-w`/cwd/default; `absorb_duplicates()` |
+| `src/config.rs` | `normalize()` (lexical `..` folding for paths that may not exist yet), `Global`, `WorkspaceFile`, `Workspace`, `Opts` (overridable knobs, all `Option`), enums `Format`/`Auth`/`SyncMode`/`OnDirty`/`State`/`Kind`; load/save by extension (JSON or TOML, atomic `.tmp` + rename); walk-up lookup; `resolve()` for `-C`/`-w` (path, name or `registry_ids` id)/local marker/`workspace_around()`/default; `absorb_duplicates()` |
 | `src/git.rs` | wrappers over `git` on PATH: clone, `status -b --porcelain` parser, fetch, `pull --ff-only` with diverged detection, head, upstream head, remote url, stash push/pop, log range, plain push. `VERBOSITY` echoes commands at `-v` |
 | `src/github.rs` | URL parsing (`Target`), token lookup, REST listing with `Link: rel="next"` pagination (`ureq`, blocking), archived/fork filters, `merge_listing()` (new / refreshed / gone, known repos matched by URL so `set --name` survives; upstream names on the group's `removed` list are skipped), `repo_path()` from `structure` (`{kind}` = `archived` / `forks` / empty segment dropped; decided once, the path is the key) |
-| `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history. `move_plan()` → `move_repos()`: new path per repo (`--into DIR/<folder>` or exact `--to`, relative to the destination root, absolute when outside it), folder renamed with `fs::rename`, `path` updated or, with a destination workspace, the entry carried over (`single` group, source `removed` list), saved per repo. `remove_plan()` → `remove()`: entries dropped, folders only when `--delete` and clean + not ahead, emptied `single` groups dropped, workspace saved |
+| `src/sync.rs` | `select()` → `plan()` → `run()`. Plan decides clone / pull / fetch / stash / ask / skip per repo with a reason. Run uses `std::thread::scope` workers, saves the workspace after every repo, emits `SyncEvent`s, appends a history `Run`. `push_plan()` → `push()`: repos ahead of (not behind) upstream get a plain `git push`, sequentially, same events, no workspace write, no history. `move_plan()` → `move_repos()`: new path per repo (`--into DIR/<folder>` or exact `--to`, relative to the destination root, absolute when outside it; a target that is the source folder itself is `already at` within one workspace and a plain entry carry-over into another, no rename), folder renamed with `fs::rename`, `path` updated or, with a destination workspace, the entry carried over (`single` group, source `removed` list), saved per repo. `remove_plan()` → `remove()`: entries dropped, folders only when `--delete` and clean + not ahead, emptied `single` groups dropped, workspace saved |
 | `src/history.rs` | `code-sync.history.json`, newest first, capped at 50 |
 | `src/faq.rs` | `include_str!` of `docs/FAQ.md`, parsed into rows (`## N. Title` sections, `\| N.M \| question \| answer \| [more](link) \|`); `find(words)` filters. One source: the document is the data, so the two cannot drift |
 | `build.rs` | `CODE_SYNC_GIT_HASH` / `CODE_SYNC_BUILD_DATE` for the JSON envelope, `unknown` outside git |
-| `src/main.rs` | output layer (`say!`, `jset`/`jpush`/`jdata`, `given()`, `envelope()`); clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `move` (names resolved; `--into-workspace` loads the destination; a target outside the root is matched against every registered workspace's root, offering that workspace, else a warning and a question; `sync::move_plan` / `move_repos`), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--owner`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `ls` (file only), `status`, `workspace`, `history`, `faq` (sections and aligned rows from `faq::find`, no workspace needed), `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; three `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
+| `src/main.rs` | output layer (`say!`, `jset`/`jpush`/`jdata`, `given()`, `envelope()`); clap commands; `init` (global settings + workspace file, `--local`), `add` (url / path / `--mine` into the resolved workspace; `add_target` picks `init_dir` for an existing directory, else `init_url`; `--structure` overrides `opts.structure` for this call; `offer_clone` shared tail), `move` (names resolved; `--into-workspace` loads the destination; a target outside the root is matched against every registered workspace's root, offering that workspace, else a warning and a question; `sync::move_plan` / `move_repos`), `remove` (selection by name / `--forks` / `--archived` / `--gone` within `--owner`, flips the group filters off, then `sync::remove`), `refresh` (`do_refresh`, `--removed` takes the group's `removed` names off the list for the listing and puts the unpicked ones back), `refresh`, `ls` (file only; `list_rows` + `print_table`, `--all` concatenates every workspace's rows with the workspace as first column, words filter rows by substring of workspace name / id or repo name / nickname / group / path, JSON stays one block per workspace via `list_block`), `status`, `workspace` (no subcommand = `list`; `default` has the aliases `activate` / `switch`; subcommand flags `-l` / `-d` (`-a`) / `-r`), `history`, `faq` (sections and aligned rows from `faq::find`, no workspace needed), command short flags (`short_flag`: `-s` = `sync` and so on; `-w` belongs to the global selector, so `main()` rewrites a bare `-w` among the leading flags, one with no value after it, to `workspace` before clap parses: `-w`, `-w -l`, `-w -d s1` reach the command, `-w s1 -l` the selector; `given()` reports a bare `workspace` as `workspace.list`), `completions` (`completion_script()`: `clap_complete` script named after argv[0], so `csync` gets its own; four `clap_complete` 4.6 gaps patched in the text: bash case labels for the hyphenated name, zsh `*::` rest-positionals that hide options, fish values for enum positionals, fish `needs_command` failing on a trailing valued option; plus the dynamic workspace names, see "Checks outside cargo"), `update` (post-install: global file rewritten when `version < config::VERSION`, every registered workspace file re-saved, both binaries' completion scripts written to `completion_target()`); inquire prompts (confirm, multi-select picker, dirty question); prints `SyncEvent`s one line per repo |
 | `src/tui/mod.rs` | ratatui + crossterm loop: drain messages, draw, poll keys (100 ms); panic-safe restore via `ratatui::init()` |
 | `src/tui/app.rs` | `App` state and reducer: `handle(Msg)` for worker messages, `key(Key)` for key presses, screen stack, search, rows sorted by `Order::sort`, column prefs (`COLUMNS`, `[tui]` in the workspace file), background `git status`, `start_sync()`, `start_listing()`, settings cycling incl. format switch, `e` edit popup (`EDIT_FIELDS`, `commit_edit` applies `set` rules, `path` via `sync::move_plan`/`move_repos`). Terminal-independent (`Key` enum) so tests can drive it |
 | `src/tui/dashboard.rs` | repo table (visible columns in the user's order), detail popup, edit popup, dirty prompt popup |
@@ -106,8 +106,14 @@ others continue.
   (`root = "."`). The registry (`workspaces`, `default_workspace`) holds file
   paths; a directory entry (older registries) still resolves via its marker
   file (`registry_file`). `-w NAME` matches the file stem, or the folder name
-  for a local file (`registry_name`). History sits next to the workspace file
-  as `<stem>.history.json`.
+  for a local file (`registry_name`); `-w ID` matches the short id
+  (`registry_ids`: first letter of the name + a counter per letter in
+  registry order, derived on every run, never stored; a name beats an id).
+  Without `-w`: a local marker found by walking up, else
+  `workspace_around()` (the registered workspace whose root contains cwd,
+  the deepest when nested; loads every registered file, a few small reads),
+  else the default. `workspace list` marks default `*` and current `>`.
+  History sits next to the workspace file as `<stem>.history.json`.
 - **Duplicates fold into the owner group**: a `single` repo later covered by
   its owner's listing keeps its sync flag, hash and `on_dirty` but moves
   under the owner (`absorb_duplicates`).
@@ -168,9 +174,20 @@ others continue.
 generated bash, zsh and fish scripts in the real shells against
 `cases.txt` (`just test-completions`); `docker/README.md` has the
 mechanics. `tests/cli.rs` keeps textual anchors on the scripts so the
-usual `cargo test` catches a renamed command without Docker. Aliases must be `visible_alias`, hidden ones get no completion. Static
-scripts only: repo and workspace names are not completed (`ponytail:`
-clap_complete's dynamic mode if wanted).
+usual `cargo test` catches a renamed command without Docker. Aliases must be `visible_alias`, hidden ones get no completion.
+Workspace names and ids are dynamic: `completion_script()` makes the
+scripts call `<bin> workspace list --names` (hidden flag, ids then names,
+one per line) for `-w` / `--workspace`, `--into-workspace` and the
+`workspace default|rename` positionals (bash `compgen -W`, a zsh
+`_<bin>_workspaces` helper, fish `-f -a "(...)"`; fish's
+`__fish_<bin>_needs_command` is also made to retry `argparse` without a
+trailing `-w` / `-C` that still waits for its value, else files win). The Dockerfile
+registers one workspace (`lab` = `l1`) so `cases.txt` can see them. In
+bash the word lists also carry the commands' flag forms (`-s`) and, right
+after a bare `-w`, the workspace subcommand flags `-l -d -a -r`; zsh and
+fish stay without flag forms (`clap_complete` leaves them out). Repo names
+are still not completed (`ponytail:` a `--names` on `list` the same way,
+if wanted).
 
 ## Relation to git-same
 

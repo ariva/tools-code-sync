@@ -798,8 +798,50 @@ pub fn registry_name(entry: &Path) -> String {
     folder.and_then(|f| f.to_str()).unwrap_or(stem).to_string()
 }
 
+/// The registered workspace whose root contains `cwd`; the deepest root when several do.
+pub fn workspace_around(global: &Global, cwd: &Path) -> Option<PathBuf> {
+    let cwd = cwd.canonicalize().ok()?;
+    global
+        .workspaces
+        .iter()
+        .filter_map(|w| {
+            let f = registry_file(w)?;
+            let root = Workspace::load(&f).ok()?.root().canonicalize().ok()?;
+            cwd.starts_with(&root).then_some((root, f))
+        })
+        .max_by_key(|(root, _)| root.components().count())
+        .map(|(_, f)| f)
+}
+
+/// Short id of every registry entry, in registry order: the name's first letter
+/// (lowercased; `x` when it is not a letter or digit) and a counter per letter, so
+/// `repos`, `storytold`, `scratch` are `r1`, `s1`, `s2`. Derived, never stored:
+/// `init` appends, so ids stay put as workspaces are added.
+/// ponytail: an entry removed from the registry renumbers the ones after it with
+/// the same letter; store the id in the global file if that ever matters.
+pub fn registry_ids(global: &Global) -> Vec<String> {
+    let mut seen: std::collections::HashMap<char, usize> = Default::default();
+    global
+        .workspaces
+        .iter()
+        .map(|w| {
+            let c = registry_name(w)
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_lowercase())
+                .filter(char::is_ascii_alphanumeric)
+                .unwrap_or('x');
+            let n = seen.entry(c).or_insert(0);
+            *n += 1;
+            format!("{c}{n}")
+        })
+        .collect()
+}
+
 /// Resolve the workspace file for a command.
-/// `config` = `--config FILE`; `name` = `-w PATH|NAME`; else walk up from cwd, else default.
+/// `config` = `--config FILE`; `name` = `-w PATH|NAME|ID`; else walk up from cwd to a local
+/// `code-sync.toml`, else the registered workspace whose root holds cwd (the deepest one), else
+/// the default.
 pub fn resolve(
     global: &Global,
     config: Option<&Path>,
@@ -818,11 +860,21 @@ pub fn resolve(
         if p.is_file() {
             return Ok(p.to_path_buf());
         }
-        let hits: Vec<&PathBuf> = global
+        let mut hits: Vec<&PathBuf> = global
             .workspaces
             .iter()
             .filter(|w| registry_name(w) == n || w.as_os_str() == n)
             .collect();
+        if hits.is_empty() {
+            // the short id (`s2`), a name taking precedence over it
+            hits = global
+                .workspaces
+                .iter()
+                .zip(registry_ids(global))
+                .filter(|(_, id)| id == n)
+                .map(|(w, _)| w)
+                .collect();
+        }
         return match hits.len() {
             1 => registry_file(hits[0])
                 .ok_or_else(|| anyhow!("{}: registered but no marker file", hits[0].display())),
@@ -831,6 +883,9 @@ pub fn resolve(
         };
     }
     if let Some(f) = find_workspace(cwd) {
+        return Ok(f);
+    }
+    if let Some(f) = workspace_around(global, cwd) {
         return Ok(f);
     }
     if let Some(d) = &global.default_workspace

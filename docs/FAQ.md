@@ -54,9 +54,10 @@ two can never disagree: edit the tables here and rebuild.
 |---|---|---|---|
 | 4.1 | Can I script it? | `--json` before any command: one document with a fixed envelope (version, command, options, workspace, timing) and the command's `data`; errors come in the same shape with `error` set | [scripting](USAGE.md#scripting) |
 | 4.2 | How do I sort the list? | `code-sync list --order synced --desc` (columns: group name nickname state synced path url file; `--full` adds the description) | [daily](USAGE.md#daily) |
-| 4.3 | How do I see every workspace at once? | `code-sync list --all-workspaces`, `code-sync workspace list` | [daily](USAGE.md#daily) |
-| 4.4 | How do I run against another workspace? | `-w NAME` (registered) or `-C FILE` before the command | [commands](../README.md#commands) |
+| 4.3 | How do I see every repo across the workspaces? | `code-sync list --all` (one table, workspace first; `-l --all`); `-l --all story` keeps rows whose workspace or repo contains the word; `code-sync workspace list` for the workspaces themselves | [daily](USAGE.md#daily) |
+| 4.4 | Which workspace does a command use, and how do I pick another? | the one whose folder you are in (local `code-sync.toml` by walking up, else the registered root around you, deepest first), else the default; `workspace list` marks it `>`; `-w NAME`, `-w ID` (`workspace list` shows ids like `s1`) or `-C FILE` before the command picks another: `code-sync -w s1 -l` | [commands](../README.md#commands) |
 | 4.5 | How do I see the git commands it runs? | `-v` (`-vv` for more), `-q` for errors only | [commands](../README.md#commands) |
+| 4.6 | Is there a short form of the commands? | `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l` list, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f` faq; bare `-w` is `workspace`, with `-l` list, `-d` / `-a` default (activate), `-r` rename: `code-sync -w -a s1` | [commands](../README.md#commands) |
 
 ## 5. Housekeeping
 
@@ -64,6 +65,6 @@ two can never disagree: edit the tables here and rebuild.
 |---|---|---|---|
 | 5.1 | Completions do not show up. | `code-sync update` writes scripts for `code-sync` and `csync` into the shell's user directory; zsh needs `fpath=(~/.zfunc $fpath)` before `compinit`; open a new shell; another shell: `code-sync completions bash\|zsh\|fish > <file>` | [after an install](USAGE.md#after-an-install-or-upgrade) |
 | 5.2 | I upgraded; what now? | `code-sync update` (files to the current schema, completions for `$SHELL`; `just install` runs it) | [after an install](USAGE.md#after-an-install-or-upgrade) |
-| 5.3 | Which workspace is the default? | `code-sync workspace default` (shows), `workspace default NAME` (sets), `--clear` | [commands](../README.md#commands) |
+| 5.3 | Which workspace is the default, and how do I switch? | `code-sync workspace default` (shows), `workspace activate NAME` (sets; `switch`, `default NAME`, `-w -a NAME`, `-w -d NAME` are the same; the id `s1` works too), `--clear`; bare `code-sync -w` lists them all with ids | [commands](../README.md#commands) |
 | 5.4 | Where are the sync runs kept? | `<workspace>.history.json` next to the workspace file, newest first, last 50 runs (local file: `code-sync.history.json`, add it to `.gitignore`) | [configuration](../README.md#configuration) |
 | 5.5 | Which version is this? | `code-sync --version`; `--json` on any command also prints version, build date and commit | [commands](../README.md#commands) |

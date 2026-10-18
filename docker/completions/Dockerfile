@@ -13,6 +13,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/code-sync /src/target/release/csync /usr/local/bin/
 COPY docker/completions/run.sh docker/completions/zsh-complete.zsh docker/completions/cases.txt /opt/completions/
+# one registered workspace, so the dynamic parts (names and ids after -w) have something to offer
+RUN mkdir -p /tmp/lab && code-sync init --root /tmp/lab --name lab
 RUN mkdir -p /root/.zfunc /root/.config/fish/completions /etc/bash_completion.d \
     && for b in code-sync csync; do \
          $b completions bash > /etc/bash_completion.d/$b \

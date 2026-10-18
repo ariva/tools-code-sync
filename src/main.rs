@@ -127,6 +127,9 @@ fn given(
     if path.is_empty() || path[0] == "tui" || path[0] == "select" {
         path = vec!["list".into()]; // no terminal UI in JSON mode
     }
+    if path == ["workspace"] {
+        path.push("list".into()); // bare `workspace` / `-w` lists
+    }
     (path.join("."), options)
 }
 
@@ -172,8 +175,8 @@ struct Cli {
     /// Workspace file to use (no walking up from cwd)
     #[arg(short = 'C', long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
-    /// Registered workspace by path or unique folder name
-    #[arg(short = 'w', long, global = true, value_name = "PATH|NAME")]
+    /// Registered workspace by path, name or id (`s1`); default: the one whose folder you are in. Bare `-w`: the `workspace` command
+    #[arg(short = 'w', long, global = true, value_name = "PATH|NAME|ID")]
     workspace: Option<String>,
     /// More output (repeatable: echoes git commands)
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
@@ -194,6 +197,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Set up config: global settings plus a workspace for this folder (made the default)
+    #[command(short_flag = 'i')]
     Init {
         /// Keep the workspace file in this folder (code-sync.toml) instead of the global config dir
         #[arg(long)]
@@ -214,6 +218,7 @@ enum Cmd {
         format: Option<Format>,
     },
     /// Add repos to the workspace: repo URL, owner URL, local path, or --mine
+    #[command(short_flag = 'a')]
     Add {
         /// https/git@/ssh URLs, or paths (one clone, or a folder of clones)
         #[arg(required_unless_present = "mine")]
@@ -237,6 +242,7 @@ enum Cmd {
         yes: bool,
     },
     /// Move repos to another folder: `--into DIR` keeps each folder name, `--to PATH` is exact (one repo)
+    #[command(short_flag = 'm')]
     Move {
         /// Repo names or current paths
         #[arg(required = true)]
@@ -301,6 +307,7 @@ enum Cmd {
         yes: bool,
     },
     /// Clone missing repos and update the rest
+    #[command(short_flag = 's')]
     Sync {
         /// Repo names (default: every repo with sync=true)
         names: Vec<String>,
@@ -324,6 +331,7 @@ enum Cmd {
         yes: bool,
     },
     /// Push committed changes: repos ahead of their upstream (plain push, never force)
+    #[command(short_flag = 'p')]
     Push {
         /// Repo names (default: every repo with sync=true)
         names: Vec<String>,
@@ -338,13 +346,14 @@ enum Cmd {
         yes: bool,
     },
     /// List the workspace's repos from the file: no git, no network
-    #[command(visible_alias = "ls")]
+    #[command(visible_alias = "ls", short_flag = 'l')]
     List {
-        /// Repo names or paths (default: all)
+        /// Repo names or paths (default: all); with --all: words, a row stays when every word is
+        /// part of its workspace (name or id) or repo (name, nickname, group, path), ignoring case
         names: Vec<String>,
-        /// Every registered workspace, one block each
-        #[arg(long, conflicts_with = "names")]
-        all_workspaces: bool,
+        /// Every registered workspace: one table, workspace first (--json: one block per workspace)
+        #[arg(long, visible_alias = "all-workspaces")]
+        all: bool,
         /// Column to sort by (`file` = the order in the workspace file)
         #[arg(long, value_enum, default_value_t = Order::Group)]
         order: Order,
@@ -359,6 +368,7 @@ enum Cmd {
         full: bool,
     },
     /// Show every repo: branch, ahead/behind, local changes, last sync
+    #[command(short_flag = 'S')]
     Status {
         names: Vec<String>,
         /// Run git fetch first
@@ -372,6 +382,7 @@ enum Cmd {
         behind: bool,
     },
     /// Re-list GitHub groups: add new repos, mark gone ones
+    #[command(short_flag = 'r')]
     Refresh {
         /// Offer repos dropped by `remove` again
         #[arg(long)]
@@ -384,10 +395,10 @@ enum Cmd {
     Select,
     /// Terminal dashboard (same as running without a command)
     Tui,
-    /// Registered workspaces
+    /// Registered workspaces: list (the default), default, rename; also bare `-w`
     Workspace {
         #[command(subcommand)]
-        cmd: WsCmd,
+        cmd: Option<WsCmd>,
     },
     /// Shell completion script to stdout (bash, zsh, fish); named after the binary you run it from
     Completions {
@@ -395,12 +406,14 @@ enum Cmd {
         shell: clap_complete::Shell,
     },
     /// After install or upgrade: files to the current schema, completions for code-sync and csync
+    #[command(short_flag = 'u')]
     Update {
         /// Shell to write completions for (default: $SHELL)
         #[arg(long, value_enum)]
         shell: Option<clap_complete::Shell>,
     },
     /// Last sync runs
+    #[command(short_flag = 'H')]
     History {
         #[arg(short, default_value_t = 20)]
         n: usize,
@@ -409,6 +422,7 @@ enum Cmd {
     ///
     /// Words filter the list, every word must match, ignoring case: `code-sync faq token`;
     /// a number picks one row: `code-sync faq 2.3`.
+    #[command(short_flag = 'f')]
     Faq {
         /// Words (or a row number) every shown row must contain
         words: Vec<String>,
@@ -417,14 +431,26 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum WsCmd {
-    List,
-    /// Set (or show) the default workspace
+    /// Every registered workspace with its id, name, root (the default: `code-sync -w`, `-w -l`)
+    #[command(short_flag = 'l')]
+    List {
+        /// Ids and names only, one per line (what shell completion offers after -w)
+        #[arg(long, hide = true)]
+        names: bool,
+    },
+    /// Set (or show) the default workspace: the one used outside any workspace folder
+    #[command(
+        short_flag = 'd',
+        visible_short_flag_alias = 'a',
+        visible_aliases = ["activate", "switch"]
+    )]
     Default {
         target: Option<String>,
         #[arg(long)]
         clear: bool,
     },
     /// Rename a global workspace: its file, history and registry entry (a --local one is named by its folder)
+    #[command(short_flag = 'r')]
     Rename {
         /// Current name or path
         old: String,
@@ -452,7 +478,17 @@ fn main() -> std::process::ExitCode {
     let begun = std::time::Instant::now();
     let started = code_sync::now();
     let cmd = Cli::command();
-    let matches = cmd.clone().get_matches();
+    // `-w` is the selector (`-w lab -l`) and, bare, the `workspace` command (`-w`, `-w -l`,
+    // `-w -d s1`): clap cannot give one letter to both, so a `-w` that has no value and comes
+    // right after the leading flags (`--json -w`) is rewritten to the command's name.
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let is_flag = |a: &std::ffi::OsString| a.to_string_lossy().starts_with('-');
+    let leading = args.iter().skip(1).take_while(|a| is_flag(a)).count();
+    if let Some(j) = (1..=leading).find(|&j| args[j] == "-w" && args.get(j + 1).is_none_or(is_flag))
+    {
+        args[j] = "workspace".into();
+    }
+    let matches = cmd.clone().get_matches_from(&args);
     let (command, options) = given(&cmd, &matches);
     let cli =
         <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
@@ -1021,14 +1057,14 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         }
         Some(Cmd::List {
             names,
-            all_workspaces,
+            all,
             order,
             asc: _,
             desc,
             full,
         }) => {
             let sort = (order, desc, full);
-            if !all_workspaces {
+            if !all {
                 let ws = open(&global)?;
                 let v = list_ws(&ws, &names, sort, cli.json)?;
                 if cli.json {
@@ -1036,30 +1072,60 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 }
                 return Ok(ok);
             }
-            let mut all = vec![];
-            for (i, w) in global.workspaces.iter().enumerate() {
-                let ws = match config::registry_file(w).map(|f| Workspace::load(&f)) {
-                    Some(Ok(ws)) => ws,
+            // every workspace: JSON keeps one block each; text is one table, workspace first,
+            // the workspaces in registry order and each one's rows in `--order`
+            let mut blocks = vec![];
+            let mut loaded: Vec<(String, Workspace)> = vec![];
+            for w in &global.workspaces {
+                let name = config::registry_name(w);
+                match config::registry_file(w).map(|f| Workspace::load(&f)) {
+                    Some(Ok(ws)) => loaded.push((name, ws)),
                     other => {
                         let why = match other {
                             Some(Err(e)) => format!("{e:#}"),
                             _ => "no workspace file".into(),
                         };
-                        if cli.json {
-                            all.push(serde_json::json!({"workspace": config::registry_name(w), "file": w, "error": why}));
-                        } else {
-                            say!("workspace {}\nerror     {why}\n", config::registry_name(w));
-                        }
-                        continue;
+                        blocks
+                            .push(serde_json::json!({"workspace": name, "file": w, "error": why}));
+                        say!("workspace {name}: {why}");
                     }
-                };
-                if !cli.json && i > 0 {
-                    say!();
                 }
-                all.push(list_ws(&ws, &[], sort, cli.json)?);
+            }
+            // words filter across workspaces: every word somewhere in the workspace's name or
+            // id, or the repo's name, nickname, group or path
+            let ids = config::registry_ids(&global);
+            let words: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+            let keep = |ws: &str, id: &str, r: &Repo| {
+                words.iter().all(|w| {
+                    [
+                        ws,
+                        id,
+                        &r.name,
+                        r.nickname.as_deref().unwrap_or(""),
+                        r.group.as_deref().unwrap_or(""),
+                        &r.path,
+                    ]
+                    .iter()
+                    .any(|f| f.to_lowercase().contains(w.as_str()))
+                })
+            };
+            let mut rows: Vec<(&str, &Repo)> = vec![];
+            for ((name, ws), id) in loaded.iter().zip(&ids) {
+                let mine: Vec<&Repo> = list_rows(ws, &[], order, desc)?
+                    .into_iter()
+                    .filter(|r| keep(name, id, r))
+                    .collect();
+                if cli.json {
+                    blocks.push(list_block(ws, &mine));
+                }
+                rows.extend(mine.into_iter().map(|r| (name.as_str(), r)));
             }
             if cli.json {
-                jdata(all);
+                jdata(blocks);
+            } else if rows.is_empty() && !words.is_empty() {
+                say!("no repo or workspace matches {:?}", names.join(" "));
+            } else {
+                print_table(&rows, full, true);
             }
             Ok(ok)
         }
@@ -1132,7 +1198,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             Ok(ok)
         }
         Some(Cmd::Workspace {
-            cmd: WsCmd::Rename { old, new },
+            cmd: Some(WsCmd::Rename { old, new }),
         }) => {
             let mut global = global;
             let file = config::resolve(&global, None, Some(&old), &cwd)?.canonicalize()?;
@@ -1177,12 +1243,27 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             say!("config    {}", target.display());
             Ok(ok)
         }
-        Some(Cmd::Workspace { cmd: WsCmd::List }) => {
+        Some(Cmd::Workspace {
+            cmd: None | Some(WsCmd::List { names: false }),
+        }) => {
             workspace_list(&global, cli.json)?;
             Ok(ok)
         }
         Some(Cmd::Workspace {
-            cmd: WsCmd::Default { target, clear },
+            cmd: Some(WsCmd::List { names: true }),
+        }) => {
+            let names: Vec<String> = config::registry_ids(&global)
+                .into_iter()
+                .chain(global.workspaces.iter().map(|w| config::registry_name(w)))
+                .collect();
+            jdata(&names);
+            for n in names {
+                say!("{n}");
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Workspace {
+            cmd: Some(WsCmd::Default { target, clear }),
         }) => {
             let mut global = global;
             if clear {
@@ -1863,10 +1944,19 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
             )
         })
         .collect();
+    let ids = config::registry_ids(global);
+    // `*` the default, `>` the one a command here would use (cwd inside its root, or the default)
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let current = config::resolve(global, None, None, &cwd)
+        .ok()
+        .and_then(|f| f.canonicalize().ok());
+    let is_current =
+        |p: &Path| config::registry_file(p).and_then(|f| f.canonicalize().ok()) == current;
     if json {
         let v: Vec<serde_json::Value> = rows
             .iter()
-            .map(|(p, ws)| serde_json::json!({"name": config::registry_name(p), "file": p, "root": ws.as_ref().map(|w| w.root()), "default": global.default_workspace.as_ref() == Some(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
+            .zip(&ids)
+            .map(|((p, ws), id)| serde_json::json!({"id": id, "name": config::registry_name(p), "file": p, "root": ws.as_ref().map(|w| w.root()), "default": global.default_workspace.as_ref() == Some(p), "current": is_current(p), "repos": ws.as_ref().map(|w| w.repo_count()), "last_synced": ws.as_ref().and_then(|w| w.data.last_synced.clone())}))
             .collect();
         jdata(v);
         return Ok(());
@@ -1874,21 +1964,28 @@ fn workspace_list(global: &Global, json: bool) -> Result<()> {
     if rows.is_empty() {
         say!("no registered workspaces (run `code-sync init` in a folder)");
     }
-    for (p, ws) in rows {
-        let mark = if global.default_workspace.as_ref() == Some(&p) {
-            "*"
-        } else {
-            " "
-        };
+    for ((p, ws), id) in rows.into_iter().zip(ids) {
+        let mark = format!(
+            "{}{}",
+            if global.default_workspace.as_ref() == Some(&p) {
+                "*"
+            } else {
+                " "
+            },
+            if is_current(&p) { ">" } else { " " }
+        );
         let name = config::registry_name(&p);
         match ws {
             Some(w) => say!(
-                "{mark} {name:<20} {:<40} {:>4} repos  last sync {}",
+                "{mark} {id:<4} {name:<20} {:<40} {:>4} repos  last sync {}",
                 w.root().display(),
                 w.repo_count(),
                 w.data.last_synced.as_deref().unwrap_or("never")
             ),
-            None => say!("{mark} {name:<20} {:<40} (file missing)", p.display()),
+            None => say!(
+                "{mark} {id:<4} {name:<20} {:<40} (file missing)",
+                p.display()
+            ),
         }
     }
     Ok(())
@@ -1907,16 +2004,129 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
         // subcommand. Make the labels match the detection.
         script = script.replace(&bin.replace('-', "__subcmd__"), &bin.replace('-', "__"));
     }
+    // Workspace names and ids come from the binary at completion time (`workspace list
+    // --names`); the static script offered files for `-w`, `--into-workspace` and the
+    // `workspace default|rename` positionals. The flag forms of the commands (`-s`) and of
+    // the workspace subcommands (`-w -l`) are added to the bash word lists.
+    let names = format!("$({bin} workspace list --names 2>/dev/null)");
+    if shell == clap_complete::Shell::Bash {
+        let f = bin.replace('-', "__");
+        let files = "COMPREPLY=($(compgen -f \"${cur}\"))";
+        let words =
+            |extra: &str| format!("COMPREPLY=($(compgen -W \"{names}{extra}\" -- \"${{cur}}\"))");
+        for opt in ["--workspace", "-w", "--into-workspace"] {
+            script = script.replace(
+                &format!("{opt})\n                    {files}"),
+                &format!("{opt})\n                    {}", words("")),
+            );
+        }
+        // top level: right after a bare `-w` (the workspace command) its subcommand flags are
+        // offered too, before the generic `cur == -*` branch takes over
+        let top = format!("        {f})\n            opts=\"",);
+        let start = script.find(&top).expect("top-level case");
+        let guard = "            if [[ ${cur} == -* || ${COMP_CWORD} -eq 1 ]] ; then";
+        let at = start + script[start..].find(guard).expect("top-level guard");
+        script.insert_str(
+            at,
+            &format!(
+                "            if [[ ${{prev}} == -w ]] ; then\n                {}\n                return 0\n            fi\n",
+                words(" -l -d -a -r")
+            ),
+        );
+        let short_flags: String = Cli::command()
+            .get_subcommands()
+            .filter_map(|c| c.get_short_flag())
+            .map(|c| format!(" -{c}"))
+            .collect();
+        let opts = |label: &str| format!("        {label})\n            opts=\"");
+        script = script.replacen(
+            &opts(&f),
+            &format!("{}{} ", opts(&f), short_flags.trim_start()),
+            1,
+        );
+        script = script.replacen(
+            &opts(&format!("{f}__subcmd__workspace")),
+            &format!("{}-l -d -a -r ", opts(&format!("{f}__subcmd__workspace"))),
+            1,
+        );
+        for sub in ["default", "rename"] {
+            let label = format!("        {f}__subcmd__workspace__subcmd__{sub})\n");
+            if let Some(start) = script.find(&label) {
+                let end = start + script[start..].find("\n            ;;\n").unwrap_or(0);
+                let block = script[start..end].replace(
+                    "compgen -W \"${opts}\" -- \"${cur}\"",
+                    &format!("compgen -W \"${{opts}} {names}\" -- \"${{cur}}\""),
+                );
+                script.replace_range(start..end, &block);
+            }
+        }
+    }
     if shell == clap_complete::Shell::Zsh {
         // `*::names` stops zsh from offering options once a name is typed
         // (`code-sync sync repo --<TAB>` shows nothing); `*:names` keeps them.
         script = script.replace("\n'*::", "\n'*:");
+        let func = format!("_{bin}_workspaces");
+        script = script.replacen(
+            &format!("\n_{bin}() {{"),
+            &format!(
+                "\n{func}() {{\n    local -a w\n    w=(${{(f)\"{names}\"}})\n    _describe 'workspace' w\n}}\n\n_{bin}() {{"
+            ),
+            1,
+        );
+        script = script
+            .lines()
+            .map(|l| {
+                let ws_value = l.starts_with("'-w+[")
+                    || l.starts_with("'--workspace=[")
+                    || l.starts_with("'--into-workspace=[")
+                    || l.starts_with("'::target")
+                    || l.starts_with("':old");
+                if ws_value {
+                    l.replace(":_default'", &format!(":{func}'"))
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
     }
     if shell == clap_complete::Shell::Fish {
         // clap_complete's fish script has no values for positionals (`completions <TAB>`
         // lists files). One line per enum positional, offered only right after the command.
         // ponytail: counts words, so a global flag before the command shifts it.
         let f = bin.replace('-', "_");
+        // `code-sync -w <TAB>`: `__fish_<bin>_needs_command` feeds the typed words to argparse,
+        // which fails on a trailing `-w` that still waits for its value, so no rule applies and
+        // fish lists files. Judge the line without that last word instead.
+        let argparse = format!(
+            "    argparse -s (__fish_{f}_global_optspecs) -- $cmd 2>/dev/null\n    or return\n"
+        );
+        script = script.replacen(
+            &argparse,
+            &format!(
+                "    argparse -s (__fish_{f}_global_optspecs) -- $cmd 2>/dev/null\n    or begin\n        set -e cmd[-1]\n        argparse -s (__fish_{f}_global_optspecs) -- $cmd 2>/dev/null\n        or return\n    end\n"
+            ),
+            1,
+        );
+        let fish_names = format!(" -f -a \"({bin} workspace list --names 2>/dev/null)\"");
+        script = script
+            .lines()
+            .map(|l| {
+                if (l.contains(" -s w -l workspace ") || l.contains(" -l into-workspace "))
+                    && l.ends_with(" -r")
+                {
+                    format!("{l}{fish_names}")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        script.push_str(&format!(
+            "complete -c {bin} -n \"__fish_{f}_using_subcommand workspace; and __fish_seen_subcommand_from default activate switch rename\"{fish_names}\n"
+        ));
         for sc in Cli::command().get_subcommands() {
             for a in sc.get_positionals() {
                 let vals: Vec<String> = a
@@ -1963,6 +2173,41 @@ fn list_ws(
     (order, desc, full): (Order, bool, bool),
     json: bool,
 ) -> Result<serde_json::Value> {
+    let rows = list_rows(ws, names, order, desc)?;
+    let name = config::registry_name(&ws.file);
+    if json {
+        return Ok(list_block(ws, &rows));
+    }
+    say!("workspace {name}");
+    say!("config    {}", ws.file.display());
+    say!("root      {}", ws.root().display());
+    say!();
+    let rows: Vec<(&str, &Repo)> = rows.into_iter().map(|r| ("", r)).collect();
+    print_table(&rows, full, false);
+    Ok(serde_json::Value::Null)
+}
+
+/// One workspace's `--json` block: header fields and its rows, numbered.
+fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
+    let v: Vec<serde_json::Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
+        })
+        .collect();
+    serde_json::json!({
+        "workspace": config::registry_name(&ws.file), "file": ws.file, "root": ws.root(), "repos": v
+    })
+}
+
+/// The repos `names` select (all when empty), in `--order`, reversed with `desc`.
+fn list_rows<'a>(
+    ws: &'a Workspace,
+    names: &[String],
+    order: Order,
+    desc: bool,
+) -> Result<Vec<&'a Repo>> {
     let keys = ws.resolve_repos(names)?;
     let mut rows: Vec<&Repo> = ws
         .repos()
@@ -1972,28 +2217,21 @@ fn list_ws(
     if desc {
         rows.reverse();
     }
-    let name = config::registry_name(&ws.file);
-    if json {
-        let v: Vec<serde_json::Value> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
-            })
-            .collect();
-        return Ok(serde_json::json!({
-            "workspace": name, "file": ws.file, "root": ws.root(), "repos": v
-        }));
-    }
-    say!("workspace {name}");
-    say!("config    {}", ws.file.display());
-    say!("root      {}", ws.root().display());
-    say!();
+    Ok(rows)
+}
+
+/// The `list` table: `no.`, then (with `with_ws`) the workspace, then the shared columns.
+fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
     let cols: Vec<&str> = config::COLUMNS
         .iter()
         .copied()
         .filter(|c| !config::TUI_ONLY.contains(c) && (*c != "description" || full))
         .collect();
+    let ws_width = if with_ws {
+        rows.iter().map(|(w, _)| w.len()).max().unwrap_or(0).max(9)
+    } else {
+        0
+    };
     let widths: Vec<usize> = cols
         .iter()
         .map(|c| {
@@ -2003,14 +2241,17 @@ fn list_ws(
                 _ => config::column_label(c).len(),
             };
             rows.iter()
-                .map(|r| config::cell(r, c).len())
+                .map(|(_, r)| config::cell(r, c).len())
                 .max()
                 .unwrap_or(0)
                 .max(min)
         })
         .collect();
-    let line = |no: String, cells: Vec<String>| {
+    let line = |no: String, ws: &str, cells: Vec<String>| {
         let mut out = format!("{no:<4}");
+        if with_ws {
+            out.push_str(&format!(" {ws:<ws_width$}"));
+        }
         for (v, w) in cells.iter().zip(&widths) {
             out.push_str(&format!(" {v:<w$}"));
         }
@@ -2020,19 +2261,20 @@ fn list_ws(
         "{}",
         line(
             "no.".into(),
+            "workspace",
             cols.iter()
                 .map(|c| config::column_label(c).into())
                 .collect()
         )
     );
-    for (i, r) in rows.iter().enumerate() {
+    for (i, (ws, r)) in rows.iter().enumerate() {
         say!(
             "{}",
             line(
                 (i + 1).to_string(),
+                ws,
                 cols.iter().map(|c| config::cell(r, c)).collect()
             )
         );
     }
-    Ok(serde_json::Value::Null)
 }

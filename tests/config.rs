@@ -135,6 +135,12 @@ fn resolve_order() {
     );
     assert!(resolve(&global, None, Some("nope"), &elsewhere).is_err());
     assert_eq!(
+        resolve(&global, None, Some("r1"), &elsewhere).unwrap(),
+        reg.join("code-sync.json"),
+        "-w by id"
+    );
+    assert!(resolve(&global, None, Some("r2"), &elsewhere).is_err());
+    assert_eq!(
         resolve(&global, None, None, &reg.join("sub")).unwrap_or(reg.join("code-sync.json")),
         reg.join("code-sync.json")
     );
@@ -142,6 +148,35 @@ fn resolve_order() {
         resolve(&global, None, None, &elsewhere).unwrap(),
         def.join("code-sync.json"),
         "default last"
+    );
+    // a global workspace (file in the config dir, root elsewhere) is found from inside its root,
+    // the deepest root winning, and beats the default
+    let cfg = root.join("cfg");
+    std::fs::create_dir_all(&cfg).unwrap();
+    let (outer, inner) = (root.join("g"), root.join("g/deep"));
+    std::fs::create_dir_all(inner.join("sub")).unwrap();
+    let g_outer = Workspace::create_at(&cfg.join("outer.toml"), &outer);
+    g_outer.save().unwrap();
+    let g_inner = Workspace::create_at(&cfg.join("inner.toml"), &inner);
+    g_inner.save().unwrap();
+    let global = Global {
+        workspaces: vec![reg.clone(), cfg.join("outer.toml"), cfg.join("inner.toml")],
+        ..global
+    };
+    assert_eq!(
+        resolve(&global, None, None, &outer).unwrap(),
+        cfg.join("outer.toml"),
+        "cwd is a registered root"
+    );
+    assert_eq!(
+        resolve(&global, None, None, &inner.join("sub")).unwrap(),
+        cfg.join("inner.toml"),
+        "deepest root wins"
+    );
+    assert_eq!(
+        resolve(&global, None, None, &elsewhere).unwrap(),
+        def.join("code-sync.json"),
+        "outside every root: the default"
     );
 }
 

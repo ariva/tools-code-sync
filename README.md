@@ -73,20 +73,43 @@ code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [-
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
-code-sync list | ls [NAME...] [--all-workspaces] [--order COL] [--asc|--desc] [--full]   repos from the file
+code-sync list | ls [NAME...] [--all [WORD...]] [--order COL] [--asc|--desc] [--full]   repos from the file; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
-code-sync workspace list | default [PATH|NAME] | default --clear | rename OLD NEW
+code-sync workspace [list | default [PATH|NAME|ID] | default --clear | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
 code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
 code-sync faq [WORDS...]                      common questions and the command that answers each (docs/FAQ.md)
 ```
 
+Short forms: `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
+list, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f` faq.
+`code-sync -s alpha` is `code-sync sync alpha`. A bare `-w` (no name
+after it) is the `workspace` command, whose subcommands have short forms
+too: `-w` or `-w -l` list, `-w -d NAME` / `-w -a NAME` default (activate),
+`-w -r OLD NEW` rename. With a name, `-w` stays the selector: `-w lab -l`
+lists workspace `lab`.
+
+Shell completion offers workspace names and ids after `-w`,
+`--into-workspace` and for `workspace default|rename` (bash, zsh, fish;
+they ask the installed binary at completion time), and in bash also the
+flag forms (`-<TAB>`, `-w -<TAB>`). An alias (`alias gss=code-sync`) needs
+one line after sourcing the script: `complete -F _code__sync gss`. Run
+`code-sync update` after an upgrade so the installed scripts match.
+
 Global flags on every command: `-C/--config FILE` (use this workspace file),
-`-w/--workspace PATH|NAME` (a registered workspace), `-v` (echo git
+`-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo git
 commands), `-q`, `--json`, `--dry`.
+
+Every registered workspace has a short id: the first letter of its name
+and a number, in registration order (`repos` = `r1`, `storytold` = `s1`,
+a second s-name = `s2`). `workspace list` shows it; it works wherever a
+name does: `-w s1`, `workspace activate s1`, `move alpha --into-workspace
+r1`. A name wins when both match. Ids are derived, not stored, so
+removing an entry from the registry renumbers the later ones of that
+letter.
 
 `--json` turns every command into one JSON document on stdout (nothing
 else is printed there), same envelope as psm:
@@ -110,7 +133,7 @@ clap id; `workspace` is the resolved file or null. `data` per command:
 `sync` / `push` {plan, repos, summary}, `move` / `remove` {plan, moved |
 removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
 rows, `list` {workspace, config, root, repos} or an array, `workspace list`
-rows, `workspace default` {default}, `history` runs, `update` {settings,
+rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `history` runs, `update` {settings,
 workspaces, completions}, `completions` {shell, binary, script}, `faq` rows
 {number, section, question, answer, more}. A failed
 command keeps the envelope, adds `error` and exits non-zero. The dashboard
@@ -128,7 +151,12 @@ dashboard with its dry-run setting on. Other commands ignore it.
   Rerunning is a no-op. A second folder with the same name becomes
   `<name>-2` (then `-3`...); `--name` picks one yourself.
   `--local` keeps the workspace file in the folder and leaves the default
-  alone. Both kinds are listed by `workspace list` and usable with `-w NAME`.
+  alone. Both kinds are listed by `workspace list` (with their id) and
+  usable with `-w NAME` or `-w ID`. Without `-w`, a command uses the
+  workspace whose root folder you are in (a local `code-sync.toml` found by
+  walking up first, then the registered root containing the cwd, the
+  deepest one when nested), and only outside every root the default.
+  `workspace list` marks the default `*` and the current one `>`.
 - `add`: one path segment is an owner (org tried first, then user); two
   segments or `git@host:o/r.git` is a single repo (`git@` / `ssh://` set
   `auth: ssh` for that repo). A local path is one clone or a folder of clones
@@ -205,8 +233,13 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `--full` adds the description) sorted by group then name, ungrouped rows
   last (`--order group|name|nickname|state|synced|path|url|file`, `file` =
   the order in the workspace file; `--desc` reverses, `--asc` is the
-  default; `no.` counts after sorting); no git, no network. `--all-workspaces` prints one block
-  per registered workspace. `--json` gives one object, or an array.
+  default; `no.` counts after sorting); no git, no network. `--all` (alias
+  `--all-workspaces`) covers every registered workspace in one table with the
+  workspace as first column, workspaces in registry order and each one's rows
+  in `--order`. Words after `--all` filter: a row stays when every word is
+  part of its workspace name or id, or of the repo's name, nickname, group or
+  path, ignoring case (`list --all story`, `list --all s1 adobe`). `--json`
+  gives one object, or with `--all` an array with one block per workspace.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,

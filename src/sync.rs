@@ -552,11 +552,12 @@ pub fn move_plan(
 ) -> Vec<MovePlanned> {
     let dst_root =
         crate::config::normalize(&std::path::absolute(dst_root).unwrap_or(dst_root.into()));
-    let same_ws =
-        dst_root == crate::config::normalize(&std::path::absolute(ws.root()).unwrap_or(ws.root()));
+    let src_root = crate::config::normalize(&std::path::absolute(ws.root()).unwrap_or(ws.root()));
+    let same_ws = dst_root == src_root;
     repos
         .iter()
         .map(|r| {
+            let from_abs = crate::config::normalize(&src_root.join(&r.path));
             let folder = Path::new(&r.path)
                 .file_name()
                 .map(|f| f.to_string_lossy().to_string())
@@ -577,8 +578,12 @@ pub fn move_plan(
                 to,
                 skip: None,
             };
-            if same_ws && p.to == p.from {
-                p.skip = Some(format!("already at {}", p.to));
+            if abs == from_abs {
+                // the folder is already there: nothing to do in one workspace, only the
+                // entry to carry over into another (a clone recorded by its absolute path)
+                if same_ws {
+                    p.skip = Some(format!("already at {}", p.to));
+                }
             } else if abs.exists() {
                 p.skip = Some(format!("target exists: {}", p.to));
             } else if same_ws && ws.repos().any(|x| x.path == p.to) {
@@ -606,7 +611,10 @@ pub fn move_repos(
     let mut moved = 0;
     for p in plan.iter().filter(|p| p.skip.is_none()) {
         let (from, to) = (root.join(&p.from), dst_root.join(&p.to));
-        if from.exists() {
+        let same_place =
+            crate::config::normalize(&std::path::absolute(&from).unwrap_or(from.clone()))
+                == crate::config::normalize(&std::path::absolute(&to).unwrap_or(to.clone()));
+        if from.exists() && !same_place {
             if let Some(d) = to.parent() {
                 std::fs::create_dir_all(d)?;
             }

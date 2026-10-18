@@ -16,10 +16,10 @@ all  | code-sync init --auth           | +https +ssh
 all  | code-sync init --local --| +--root -local
 all  | code-sync add --| +--mine +--depth +--include-archived +--include-forks +--structure +--yes
 all  | code-sync refresh --| +--removed +--yes
-all  | code-sync list --| +--all-workspaces +--order +--asc +--desc +--full
+all  | code-sync list --| +--all +--all-workspaces +--order +--asc +--desc +--full
 all  | code-sync set a --| +--name +--nickname +--group +--description
 all  | code-sync list --order         | +group +name +nickname +state +synced +path +url +file
-all  | code-sync ls --| +--all-workspaces
+all  | code-sync ls --| +--all
 all  | code-sync l| +list +ls
 all  | code-sync move a --| +--into +--to +--into-workspace +--yes
 all  | code-sync remove --| +--forks +--archived +--gone +--owner +--delete +--yes
@@ -38,10 +38,24 @@ all  | code-sync select --| +--help
 all  | code-sync tui --| +--help
 
 # workspace registry and completions themselves
-all  | code-sync workspace             | +list +default +rename
+all  | code-sync workspace             | +list +default +activate +switch +rename
 all  | code-sync workspace de| +default -list
+all  | code-sync workspace activate --| +--clear
 all  | code-sync workspace default --| +--clear
 all  | code-sync workspace list --| +--help
+all  | code-sync workspace --| +--help
+# flag forms of the commands (bash word lists only) and workspace names / ids from the binary (lab = l1, registered in the Dockerfile)
+bash | code-sync -| +-s +-l +-f +-w
+bash | code-sync -w -| +-l +-d +-a +-r
+bash | code-sync workspace -| +-l +-d +-r
+all  | code-sync -w | +lab +l1
+all  | code-sync --workspace | +lab +l1
+all  | code-sync sync -w | +lab +l1
+all  | code-sync move a --into-workspace | +lab +l1
+all  | code-sync workspace default | +lab +l1
+all  | code-sync workspace activate | +lab +l1
+all  | code-sync workspace rename | +lab +l1
+all  | csync -w | +lab +l1
 all  | code-sync completions           | +bash +zsh +fish
 # clap's bash script offers a subcommand's words at every position, so this is zsh/fish only
 zsh,fish | code-sync completions bash  | -bash -zsh

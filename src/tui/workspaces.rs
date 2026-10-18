@@ -22,7 +22,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         .global
         .workspaces
         .iter()
-        .map(|p| {
+        .zip(config::registry_ids(&app.global))
+        .map(|(p, id)| {
             let ws = config::registry_file(p).and_then(|f| Workspace::load(&f).ok());
             let mark = format!(
                 "{}{}",
@@ -45,7 +46,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                 ),
                 None => "(marker file missing)".into(),
             };
-            ListItem::new(format!("{mark} {:<50} {info}", p.display()))
+            ListItem::new(format!("{mark} {id:<4} {:<50} {info}", p.display()))
         })
         .collect();
     let list = List::new(items).highlight_style(Style::default().add_modifier(Modifier::REVERSED));
