@@ -41,6 +41,7 @@ code-sync status                # git status per repo, no network; --fetch first
 code-sync push                  # repos ahead of upstream, plain push, asks first
 code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
 code-sync history               # last runs
+code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
 ```
 
 A dirty repo met for the first time asks: `f` fetch only (default), `s`

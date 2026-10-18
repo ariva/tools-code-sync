@@ -81,6 +81,7 @@ code-sync workspace list | default [PATH|NAME] | default --clear | rename OLD NE
 code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
+code-sync faq [WORDS...]                      common questions and the command that answers each (docs/FAQ.md)
 ```
 
 Global flags on every command: `-C/--config FILE` (use this workspace file),
@@ -110,7 +111,8 @@ clap id; `workspace` is the resolved file or null. `data` per command:
 removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
 rows, `list` {workspace, config, root, repos} or an array, `workspace list`
 rows, `workspace default` {default}, `history` runs, `update` {settings,
-workspaces, completions}, `completions` {shell, binary, script}. A failed
+workspaces, completions}, `completions` {shell, binary, script}, `faq` rows
+{number, section, question, answer, more}. A failed
 command keeps the envelope, adds `error` and exits non-zero. The dashboard
 never opens under `--json`.
 
@@ -376,7 +378,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (35 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (39 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

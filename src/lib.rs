@@ -4,6 +4,7 @@
 //! tests can drive every module without a terminal.
 
 pub mod config;
+pub mod faq;
 pub mod git;
 pub mod github;
 pub mod history;

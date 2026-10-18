@@ -164,6 +164,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "workspace",
         "history",
         "completions",
+        "faq",
         "list",
         "ls",
         "--all-workspaces",
@@ -418,6 +419,13 @@ fn json_envelope_on_every_command() {
     let (v, _) = doc(&["--json", "history", "-n", "1"]);
     assert!(
         v["options"]["n"] == 1 && v["data"].as_array().unwrap().len() == 1,
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "faq", "2.3"]);
+    assert!(
+        v["command"] == "faq"
+            && v["options"]["words"] == serde_json::json!(["2.3"])
+            && v["data"][0]["number"] == "2.3",
         "{v}"
     );
     let (v, _) = doc(&["--json", "completions", "bash"]);

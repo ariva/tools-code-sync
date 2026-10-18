@@ -405,6 +405,14 @@ enum Cmd {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
+    /// Common questions and the command that answers each (docs/FAQ.md)
+    ///
+    /// Words filter the list, every word must match, ignoring case: `code-sync faq token`;
+    /// a number picks one row: `code-sync faq 2.3`.
+    Faq {
+        /// Words (or a row number) every shown row must contain
+        words: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1273,6 +1281,35 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 _ => say!(
                     "completions: unknown shell; run `code-sync completions <bash|zsh|fish>` by hand"
                 ),
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Faq { words }) => {
+            let rows = code_sync::faq::find(&words);
+            if cli.json {
+                jdata(&rows);
+            } else if rows.is_empty() {
+                say!(
+                    "No question matches {:?}. `code-sync faq` lists them all.",
+                    words.join(" ")
+                );
+            } else {
+                let qw = rows.iter().map(|r| r.question.len()).max().unwrap_or(0);
+                let mut section = "";
+                for r in &rows {
+                    if r.section != section {
+                        if !section.is_empty() {
+                            say!();
+                        }
+                        section = &r.section;
+                        say!("{section}");
+                    }
+                    say!("{:<5} {:<qw$}  {}", r.number, r.question, r.answer);
+                }
+                say!();
+                say!(
+                    "`code-sync <command> --help` explains the options; docs/FAQ.md links further."
+                );
             }
             Ok(ok)
         }
