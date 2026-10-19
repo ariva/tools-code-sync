@@ -22,6 +22,7 @@ all  | code-sync list --order         | +group +name +nickname +state +synced +p
 all  | code-sync ls --| +--all
 all  | code-sync l| +list +ls
 all  | code-sync move a --| +--into +--to +--into-workspace +--yes
+all  | code-sync move a b --| +--into-workspace +--yes
 all  | code-sync remove --| +--forks +--archived +--gone +--owner +--delete +--yes
 all  | code-sync add x --| +--depth +--yes
 

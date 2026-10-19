@@ -68,12 +68,12 @@ code-sync                                     dashboard (TUI) in the current wor
 code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
 code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
-code-sync move <NAME|PATH>... --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
+code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
-code-sync list | ls [NAME...] [--all [WORD...]] [--order COL] [--asc|--desc] [--full]   repos from the file; --all: every workspace, one table
+code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
@@ -173,13 +173,23 @@ dashboard with its dry-run setting on. Other commands ignore it.
   non-interactive runs clone.
 - `move`: `--into DIR` puts every named repo at `DIR/<its folder name>`
   (`move alpha delta-data --into vendor` gives `vendor/alpha`,
-  `vendor/delta-data`); `--to PATH` is the exact new path for one repo.
+  `vendor/delta-data`); without `--into` / `--to` the last word is that
+  folder (`move alpha delta-data vendor`, `move alpha .`); `--to PATH` is
+  the exact new path for one repo.
   Paths are relative to the workspace root unless absolute. The folder is
   renamed in place (uncommitted changes travel with it, same filesystem
   only), the entry's `path` is updated, sync flag / `on_dirty` / hash stay.
   Skipped: already there, target exists (on disk or as another entry's path). Not cloned yet: entry only. Asks
-  unless `-y`; `--dry` shows `move NAME OLD -> NEW`. Exit code 1 when
-  anything was skipped.
+  unless `-y`; `--dry` shows `move NAME OLD -> NEW` (across workspaces three lines: `move NAME`, `workspace: WS:OLD -> WS:NEW`, `folder: ...`). Exit code 1 when
+  anything was skipped. A name that is not in this workspace but in one
+  other registered workspace is moved from there into this one (`cd
+  ~/code/vendor && code-sync move alpha --into .` takes `alpha` out of
+  `lab`): the plan has three lines per repo, `move alpha`, `workspace:
+  lab:alpha -> vendor:alpha` and `folder: OLD -> NEW` with the change on disk
+  in absolute paths (or `folder: stays, entry moves` when the clone is
+  already in place, or `folder: not cloned, entry only`),
+  the question reads `Change the workspace of [alpha] from [lab] to
+  [vendor]?` (repo and workspace names in brackets), `-y` answers it.
   `--into-workspace NAME|PATH` (a registered workspace) moves the repos into
   that workspace: `--into` / `--to` are then relative to its root, the entry
   leaves this file (its name goes on the group's `removed` list) and lands in
@@ -236,10 +246,11 @@ dashboard with its dry-run setting on. Other commands ignore it.
   default; `no.` counts after sorting); no git, no network. `--all` (alias
   `--all-workspaces`) covers every registered workspace in one table with the
   workspace as first column, workspaces in registry order and each one's rows
-  in `--order`. Words after `--all` filter: a row stays when every word is
-  part of its workspace name or id, or of the repo's name, nickname, group or
-  path, ignoring case (`list --all story`, `list --all s1 adobe`). `--json`
-  gives one object, or with `--all` an array with one block per workspace.
+  in `--order`. Words filter: a row stays when any word is part of the
+  repo's name, nickname, group or path, with `--all` also of the workspace
+  name or id, ignoring case (`list to` finds `tools-code-sync`, `list --all
+  story`). No match prints one line, not an error. `--json` gives one
+  object, or with `--all` an array with one block per workspace.
 - `status`: no network unless `--fetch`. `--json` prints rows for scripts.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,

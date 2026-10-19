@@ -358,16 +358,32 @@ fn ls_lists_the_file_without_git() {
             && json.contains("\"path\": \"two\""),
         "{json}"
     );
-    assert!(!run(&home, &ws, &["ls", "nope"]).status.success());
+    // a word is a part of the name (or nickname, group, path), not an exact name
+    assert_eq!(names(csync(&home, &ws, &["ls", "tw"])), ["two"]);
+    assert_eq!(
+        names(csync(&home, &ws, &["ls", "ON", "two"])),
+        ["one", "two"]
+    );
+    assert!(
+        csync(&home, &ws, &["ls", "nope"]).ends_with("no repo matches \"nope\"\n"),
+        "no match is not an error"
+    );
     // every registered workspace: one table, workspace first, in registry order
     let other = ws.join("other");
     std::fs::create_dir_all(&other).unwrap();
     csync(&home, &other, &["init", "--no-default"]);
-    csync(
-        &home,
-        &other,
-        &["-w", "other", "add", ws.join("two").to_str().unwrap(), "-y"],
+    // a clone inside `other`'s root, so its path stays relative (a random temp path could
+    // contain any word tested below)
+    git(
+        &ws,
+        &[
+            "clone",
+            "-q",
+            _tmp.path().join("remote.git").to_str().unwrap(),
+            other.join("three").to_str().unwrap(),
+        ],
     );
+    csync(&home, &other, &["add", "three", "-y"]);
     let out = csync(&home, &ws, &["list", "--all"]);
     let lines: Vec<&str> = out.lines().collect();
     assert!(lines[0].starts_with("no.  workspace "), "{out}");
@@ -387,7 +403,7 @@ fn ls_lists_the_file_without_git() {
     };
     assert_eq!(
         rows(&["-l", "--all", "OTH"]),
-        ["1 other - two"],
+        ["1 other - three"],
         "workspace part"
     );
     assert_eq!(
@@ -396,24 +412,66 @@ fn ls_lists_the_file_without_git() {
         "workspace id"
     );
     assert_eq!(
-        rows(&["-l", "--all", "tw"]),
-        ["1 ws - two", "2 other - two"],
+        rows(&["-l", "--all", "t"]),
+        ["1 ws - two", "2 other - three"],
         "repo part"
     );
     assert_eq!(
-        rows(&["-l", "--all", "tw", "oth"]),
-        ["1 other - two"],
-        "every word"
+        rows(&["-l", "--all", "on", "oth"]),
+        ["1 ws - one", "2 other - three"],
+        "any word"
     );
     assert_eq!(
         csync(&home, &ws, &["-l", "--all", "zzz"]).trim(),
         "no repo or workspace matches \"zzz\""
     );
+    // `move` from inside `other`: `one` lives in `ws`, so that is the source and `other` the
+    // destination; the plan says so, `-y` answers the question
+    let dry = csync(&home, &other, &["--dry", "move", "one", "--into", "."]);
+    assert!(
+        dry.starts_with("[one] belongs to workspace [ws]; moving it to workspace [other]\n")
+            && dry.contains("\nmove   one\nworkspace: ws:one -> other:one\n")
+            && dry.contains(&format!(
+                "\nfolder:    {} -> {}\n",
+                ws.join("one").display(),
+                other.join("one").display()
+            ))
+            && !dry.contains("stays, entry moves"),
+        "{dry}"
+    );
+    assert!(ws.join("one/.git").is_dir(), "dry run moved nothing");
+    // the last word is the folder when neither --into nor --to is given
+    assert_eq!(
+        dry,
+        csync(&home, &other, &["--dry", "move", "one", "."]),
+        "positional DIR"
+    );
+    let err = run(&home, &other, &["move", "one"]);
+    assert!(
+        !err.status.success()
+            && String::from_utf8_lossy(&err.stderr).contains("where to? `move one DIR`"),
+        "a lone name has no destination"
+    );
+    let out = csync(&home, &other, &["move", "one", "--into", ".", "-y"]);
+    assert!(out.contains("1 repos moved"), "{out}");
+    assert!(other.join("one/.git").is_dir() && !ws.join("one").exists());
+    assert_eq!(names(csync(&home, &other, &["ls", "one"])), ["one"]);
+    assert!(
+        !run(&home, &other, &["move", "nowhere", "--into", "."])
+            .status
+            .success(),
+        "a name in no workspace is still an error"
+    );
     let json = csync(&home, &ws, &["--json", "list", "--all", "oth"]);
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let other_names: Vec<&str> = v["data"][1]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
     assert!(
-        v["data"][0]["repos"].as_array().unwrap().is_empty()
-            && v["data"][1]["repos"][0]["name"] == "two",
+        v["data"][0]["repos"].as_array().unwrap().is_empty() && other_names == ["one", "three"],
         "{json}"
     );
     let json = csync(&home, &ws, &["--json", "list", "--all"]);
@@ -567,10 +625,15 @@ fn json_envelope_on_every_command() {
             .contains("complete -F"),
         "{v}"
     );
-    let (v, ok) = doc(&["--json", "list", "nope"]);
+    let (v, ok) = doc(&["--json", "--dry", "sync", "nope"]);
     assert!(
         !ok && v["error"] == "unknown repo or group \"nope\"" && v["data"].is_null(),
         "{v}"
+    );
+    let (v, ok) = doc(&["--json", "list", "nope"]);
+    assert!(
+        ok && v["data"]["repos"].as_array().unwrap().is_empty(),
+        "list filters, no error: {v}"
     );
 }
 
@@ -671,7 +734,7 @@ fn set_nickname_description_and_rename() {
         csync(&home, &ws, &["list", "one"]).contains("alpha"),
         "the old name still resolves through the path"
     );
-    assert!(!run(&home, &ws, &["list", "nope"]).status.success());
+    assert!(!run(&home, &ws, &["--dry", "sync", "nope"]).status.success());
     assert!(csync(&home, &ws, &["list", "my first repo"]).contains("alpha"));
     let v: serde_json::Value = serde_json::from_str(&csync(
         &home,
@@ -747,7 +810,7 @@ fn groups_label_sort_and_select() {
             .status
             .success()
     );
-    assert!(!run(&home, &ws, &["list", "nope"]).status.success());
+    assert!(!run(&home, &ws, &["--dry", "sync", "nope"]).status.success());
     let v: serde_json::Value =
         serde_json::from_str(&csync(&home, &ws, &["--json", "list", "zed"])).unwrap();
     assert_eq!(v["data"]["repos"][0]["group"], "zed");

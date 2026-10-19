@@ -37,9 +37,10 @@ code-sync sync                  # clone missing, fast-forward clean, fetch dirty
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
 code-sync list                  # table: no. group name nickname state last-synced path url, grouped first then by name (no git); alias ls
+code-sync list to               # rows whose name, nickname, group or path contains the word (any of several words)
 code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: name state synced path url file
 code-sync list --all            # every registered workspace in one table, workspace first (alias --all-workspaces); `-l --all`
-code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words all must match
+code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words: any of them
 code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
 code-sync push                  # repos ahead of upstream, plain push, asks first
 code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
@@ -81,13 +82,13 @@ it; `--full` is the only place the description is shown in the table.
 ### 1. Group inside the same workspace
 
 ```
-$ code-sync move alpha beta gamma delta delta-data --into vendor
+$ code-sync move alpha beta gamma delta delta-data vendor     # the last word is the folder; same as --into vendor
 move   alpha                alpha -> vendor/alpha
 move   beta                 beta -> vendor/beta
 move   gamma                gamma -> vendor/gamma
 move   delta                delta -> vendor/delta
 move   delta-data           example-corp/delta-data -> vendor/delta-data
-Move 5 repos? [Y/n] y
+> Move [alpha] [beta] [gamma] [delta] [delta-data]? (Y/n) y
 5 repos moved, 0 skipped
 ```
 
@@ -110,9 +111,13 @@ destination `~/code/vendor` is workspace "vendor"
 
 ```
 $ code-sync move alpha beta --into from-lab --into-workspace vendor
-move   alpha                alpha -> vendor:from-lab/alpha
-move   beta                 beta -> vendor:from-lab/beta
-Move 2 repos into workspace "vendor"? [Y/n] y
+move   alpha
+workspace: lab:alpha -> vendor:from-lab/alpha
+folder:    /home/me/code/lab/alpha -> /home/me/code/vendor/from-lab/alpha
+move   beta
+workspace: lab:beta -> vendor:from-lab/beta
+folder:    /home/me/code/lab/beta -> /home/me/code/vendor/from-lab/beta
+> Move [alpha] [beta] into workspace [vendor]? (Y/n) y
 2 repos moved, 0 skipped
 ```
 
@@ -122,14 +127,38 @@ leave `lab.toml` (the group gets `removed = ["alpha", "beta"]`, so
 vendor status` lists them. `--into .` puts them straight under the vendor
 root.
 
+The other way round works without naming workspaces: inside `~/code/vendor`
+the current workspace is `vendor`, and a repo that is not there but in one
+other registered workspace is moved from it.
+
+```
+$ cd ~/code/vendor
+$ code-sync move alpha --into .
+[alpha] belongs to workspace [lab]; moving it to workspace [vendor]
+move   alpha
+workspace: lab:alpha -> vendor:alpha
+folder:    /home/me/code/lab/alpha -> /home/me/code/vendor/alpha
+> Change the workspace of [alpha] from [lab] to [vendor]? (Y/n) y
+1 repos moved, 0 skipped
+```
+
+`-y` answers the question; `--dry` stops after the plan. Across workspaces
+each repo gets three lines: `move NAME`, `workspace: SRC:OLD -> DST:NEW`
+(paths relative to each workspace root) and `folder: OLD -> NEW` with what
+happens on disk in absolute paths, or `folder: stays, entry moves` for a
+clone that already sits in the destination folder (recorded in `lab` by its
+absolute path), or `folder: not cloned, entry only`.
+
 ### 4. Relative path climbs out, a workspace owns that folder
 
 ```
 $ code-sync move alpha --into ../vendor
-/home/me/code/vendor is inside workspace "vendor" (/home/me/code/vendor)
-Move the repos into workspace "vendor"? [Y/n] y
-move   alpha                alpha -> vendor:alpha
-Move 1 repos into workspace "vendor"? [Y/n] y
+/home/me/code/vendor is inside workspace [vendor] (/home/me/code/vendor)
+> Move the repos into workspace [vendor]? (Y/n) y
+move   alpha
+workspace: lab:alpha -> vendor:alpha
+folder:    /home/me/code/lab/alpha -> /home/me/code/vendor/alpha
+> Move [alpha] into workspace [vendor]? (Y/n) y
 1 repos moved, 0 skipped
 ```
 
@@ -153,9 +182,13 @@ later: `code-sync init --root ../scratch`, then
 
 ```
 $ code-sync --dry move alpha beta --into ../vendor
-/home/me/code/vendor is inside workspace "vendor" (...)
-move   alpha                alpha -> vendor:alpha
-move   beta                 beta -> vendor:beta
+/home/me/code/vendor is inside workspace [vendor] (...)
+move   alpha
+workspace: lab:alpha -> vendor:alpha
+folder:    /home/me/code/lab/alpha -> /home/me/code/vendor/alpha
+move   beta
+workspace: lab:beta -> vendor:beta
+folder:    /home/me/code/lab/beta -> /home/me/code/vendor/beta
 ```
 
 No questions, nothing touched.

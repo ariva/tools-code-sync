@@ -326,6 +326,7 @@ fn move_into_another_workspace_carries_the_entry() {
 
     // a clone that already sits under the other root, recorded by its absolute path: the
     // target is the folder itself, so the entry moves and nothing is renamed or skipped
+    // (the CLI prints `(folder stays, entry moves)` on that plan line)
     let mut src = Workspace::load(&ws.file).unwrap();
     let there = other_root.join("tools/repo");
     src.group_mut("local", Kind::Dir).repos.push(Repo::new(

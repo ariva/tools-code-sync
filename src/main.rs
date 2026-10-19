@@ -241,19 +241,14 @@ enum Cmd {
         #[arg(short, long)]
         yes: bool,
     },
-    /// Move repos to another folder: `--into DIR` keeps each folder name, `--to PATH` is exact (one repo)
+    /// Move repos to another folder: `move NAMES... DIR` (= `--into DIR`) keeps each folder name, `--to PATH` is exact (one repo)
     #[command(short_flag = 'm')]
     Move {
-        /// Repo names or current paths
-        #[arg(required = true)]
+        /// Repo names or current paths; without --into / --to the last word is the folder (DIR)
+        #[arg(required = true, value_name = "NAME|DIR")]
         names: Vec<String>,
         /// Folder (relative to the workspace root, or absolute) that gets DIR/<folder name> per repo
-        #[arg(
-            long,
-            value_name = "DIR",
-            conflicts_with = "to",
-            required_unless_present = "to"
-        )]
+        #[arg(long, value_name = "DIR", conflicts_with = "to")]
         into: Option<String>,
         /// Exact new path for one repo
         #[arg(long, value_name = "PATH")]
@@ -348,8 +343,8 @@ enum Cmd {
     /// List the workspace's repos from the file: no git, no network
     #[command(visible_alias = "ls", short_flag = 'l')]
     List {
-        /// Repo names or paths (default: all); with --all: words, a row stays when every word is
-        /// part of its workspace (name or id) or repo (name, nickname, group, path), ignoring case
+        /// Words (default: all rows): a row stays when any word is part of the repo's name,
+        /// nickname, group or path (with --all also the workspace name or id), ignoring case
         names: Vec<String>,
         /// Every registered workspace: one table, workspace first (--json: one block per workspace)
         #[arg(long, visible_alias = "all-workspaces")]
@@ -696,22 +691,24 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             offer_clone(ws, &global, yes, cli.quiet, cli.json)
         }
         Some(Cmd::Move {
-            names,
-            into,
+            mut names,
+            mut into,
             to,
             into_workspace,
             yes,
         }) => {
-            let mut ws = open(&global)?;
-
-            let keys = ws.resolve_repos(&names)?;
-            if to.is_some() && keys.len() != 1 {
-                bail!("--to takes exactly one repo; use --into DIR for several");
+            // `move alpha beta vendor` is `move alpha beta --into vendor`
+            if into.is_none() && to.is_none() {
+                if names.len() < 2 {
+                    bail!(
+                        "where to? `move {} DIR` (or --into DIR, --to PATH)",
+                        names.join(" ")
+                    );
+                }
+                into = names.pop();
+                jset("into", &into);
             }
-            let selected: Vec<&Repo> = keys
-                .iter()
-                .filter_map(|k| ws.repos().find(|r| &r.path == k))
-                .collect();
+            let mut ws = open(&global)?;
             let load_ws = |n: &str| -> Result<Workspace> {
                 let f = config::resolve(&global, None, Some(n), &cwd)?;
                 if f == ws.file {
@@ -720,6 +717,45 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 Workspace::load(&f)
             };
             let mut dst = into_workspace.as_deref().map(load_ws).transpose()?;
+            // not in this workspace: when one other registered workspace holds every name, that
+            // one is the source and this one (or --into-workspace) the destination
+            let mut from_ws = None;
+            let keys = match ws.resolve_repos(&names) {
+                Ok(keys) => keys,
+                Err(e) => {
+                    let here = config::registry_name(&ws.file);
+                    let owner = global.workspaces.iter().find_map(|w| {
+                        let f = config::registry_file(w)?;
+                        if f == ws.file {
+                            return None;
+                        }
+                        let o = Workspace::load(&f).ok()?;
+                        let keys = o.resolve_repos(&names).ok()?;
+                        Some((config::registry_name(w), o, keys))
+                    });
+                    let Some((there, other, keys)) = owner else {
+                        return Err(e);
+                    };
+                    say!(
+                        "{} belongs to workspace [{there}]; moving it to workspace [{here}]",
+                        bracketed(&names)
+                    );
+                    jset("from_workspace", &other.file);
+                    if dst.is_none() {
+                        dst = Some(ws);
+                    }
+                    ws = other;
+                    from_ws = Some(there);
+                    keys
+                }
+            };
+            if to.is_some() && keys.len() != 1 {
+                bail!("--to takes exactly one repo; use --into DIR for several");
+            }
+            let selected: Vec<&Repo> = keys
+                .iter()
+                .filter_map(|k| ws.repos().find(|r| &r.path == k))
+                .collect();
             if dst.is_none() {
                 // target outside this workspace's root: another workspace's folder, or nowhere
                 let root = config::normalize(&std::path::absolute(ws.root())?);
@@ -736,14 +772,14 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     match owner {
                         Some((name, o)) => {
                             say!(
-                                "{} is inside workspace {name:?} ({})",
+                                "{} is inside workspace [{name}] ({})",
                                 target.display(),
                                 o.root().display()
                             );
                             if yes
                                 || cli.dry
                                 || confirm(
-                                    &format!("Move the repos into workspace {name:?}?"),
+                                    &format!("Move the repos into workspace [{name}]?"),
                                     true,
                                 )
                             {
@@ -770,18 +806,42 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             }
             let dst_root = dst.as_ref().map(|d| d.root()).unwrap_or_else(|| ws.root());
             let plan = sync::move_plan(&ws, &dst_root, &selected, into.as_deref(), to.as_deref());
-            let tag = dst
-                .as_ref()
-                .map(|d| format!("{}:", config::registry_name(&d.file)))
-                .unwrap_or_default();
+            // across workspaces both sides carry their workspace: `lab:alpha -> vendor:alpha`;
+            // when the folder itself stays put only the entry changes hands, and the line says so
+            let (src_tag, tag) = match &dst {
+                Some(d) => (
+                    format!("{}:", config::registry_name(&ws.file)),
+                    format!("{}:", config::registry_name(&d.file)),
+                ),
+                None => (String::new(), String::new()),
+            };
             if let Some(d) = &dst {
                 jset("into_workspace", &d.file);
             }
             jset("plan", &plan);
+            let abs = |root: &Path, p: &str| {
+                config::normalize(&std::path::absolute(root.join(p)).unwrap_or_default())
+            };
             for p in &plan {
                 match &p.skip {
                     Some(why) => say!("{:<6} {:<40} {why}", "skip", p.name),
-                    None => say!("{:<6} {:<40} {} -> {tag}{}", "move", p.name, p.from, p.to),
+                    None if dst.is_none() => {
+                        say!("{:<6} {:<40} {} -> {}", "move", p.name, p.from, p.to)
+                    }
+                    None => {
+                        // across workspaces: the entry's move (paths relative to each root) and
+                        // what happens to the folder on disk, one labelled line each
+                        say!("{:<6} {}", "move", p.name);
+                        say!("{:<10} {src_tag}{} -> {tag}{}", "workspace:", p.from, p.to);
+                        let (from, to) = (abs(&ws.root(), &p.from), abs(&dst_root, &p.to));
+                        if from == to {
+                            say!("{:<10} stays, entry moves", "folder:");
+                        } else if from.exists() {
+                            say!("{:<10} {} -> {}", "folder:", from.display(), to.display());
+                        } else {
+                            say!("{:<10} not cloned, entry only", "folder:");
+                        }
+                    }
                 }
             }
             let todo = plan.iter().filter(|p| p.skip.is_none()).count();
@@ -793,12 +853,23 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     ok
                 });
             }
-            let q = match &dst {
-                Some(d) => format!(
-                    "Move {todo} repos into workspace {:?}?",
+            let what = bracketed(
+                &plan
+                    .iter()
+                    .filter(|p| p.skip.is_none())
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>(),
+            );
+            let q = match (&dst, &from_ws) {
+                (Some(d), Some(src)) => format!(
+                    "Change the workspace of {what} from [{src}] to [{}]?",
                     config::registry_name(&d.file)
                 ),
-                None => format!("Move {todo} repos?"),
+                (Some(d), None) => format!(
+                    "Move {what} into workspace [{}]?",
+                    config::registry_name(&d.file)
+                ),
+                (None, _) => format!("Move {what}?"),
             };
             if !yes && !confirm(&q, true) {
                 return Ok(ok);
@@ -1091,30 +1162,11 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     }
                 }
             }
-            // words filter across workspaces: every word somewhere in the workspace's name or
-            // id, or the repo's name, nickname, group or path
+            // words filter across workspaces: the workspace's name and id count as well
             let ids = config::registry_ids(&global);
-            let words: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-            let keep = |ws: &str, id: &str, r: &Repo| {
-                words.iter().all(|w| {
-                    [
-                        ws,
-                        id,
-                        &r.name,
-                        r.nickname.as_deref().unwrap_or(""),
-                        r.group.as_deref().unwrap_or(""),
-                        &r.path,
-                    ]
-                    .iter()
-                    .any(|f| f.to_lowercase().contains(w.as_str()))
-                })
-            };
             let mut rows: Vec<(&str, &Repo)> = vec![];
             for ((name, ws), id) in loaded.iter().zip(&ids) {
-                let mine: Vec<&Repo> = list_rows(ws, &[], order, desc)?
-                    .into_iter()
-                    .filter(|r| keep(name, id, r))
-                    .collect();
+                let mine = list_rows(ws, &names, order, desc, &[name, id]);
                 if cli.json {
                     blocks.push(list_block(ws, &mine));
                 }
@@ -1122,7 +1174,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             }
             if cli.json {
                 jdata(blocks);
-            } else if rows.is_empty() && !words.is_empty() {
+            } else if rows.is_empty() && !names.is_empty() {
                 say!("no repo or workspace matches {:?}", names.join(" "));
             } else {
                 print_table(&rows, full, true);
@@ -1432,14 +1484,50 @@ fn tty() -> bool {
     std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
+/// `[alpha] [beta]`: names as the questions show them.
+fn bracketed(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("[{n}]"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// inquire draws `? ` before a question; here it is `> `, before and after the answer (an empty
+/// prefix would leave the separating space as a stray indent). Idempotent, called before each
+/// prompt.
+fn plain_prompts() {
+    use inquire::ui::{RenderConfig, Styled};
+    inquire::set_global_render_config(
+        RenderConfig::default_colored()
+            .with_prompt_prefix(Styled::new(">"))
+            .with_answered_prompt_prefix(Styled::new(">")),
+    );
+}
+
+/// A prompt's result, or the way out: ctrl-c ends the run (exit 130, a line that says so, the
+/// terminal left clean), esc or a closed terminal gives `fallback`.
+fn answered<T>(r: Result<T, inquire::InquireError>, fallback: T) -> T {
+    match r {
+        Ok(v) => v,
+        Err(inquire::InquireError::OperationInterrupted) => {
+            eprintln!("\ncode-sync: interrupted, nothing changed");
+            std::process::exit(130)
+        }
+        Err(_) => fallback,
+    }
+}
+
 fn confirm(msg: &str, default: bool) -> bool {
     if !tty() {
         return default;
     }
-    inquire::Confirm::new(msg)
-        .with_default(default)
-        .prompt()
-        .unwrap_or(false)
+    plain_prompts();
+    println!(); // the question stands apart from the plan above it
+    answered(
+        inquire::Confirm::new(msg).with_default(default).prompt(),
+        false,
+    )
 }
 
 /// Multi-select over repo names; returns the chosen names. Non-tty: `preselected` as is.
@@ -1454,11 +1542,12 @@ fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Vec<S
         .map(|(i, _)| i)
         .collect();
     let labels: Vec<String> = rows.iter().map(|(_, l)| l.clone()).collect();
+    plain_prompts();
     let picked = inquire::MultiSelect::new(msg, labels.clone())
         .with_default(&defaults)
         .with_page_size(30)
-        .prompt()
-        .unwrap_or_default();
+        .prompt();
+    let picked = answered(picked, vec![]);
     rows.into_iter()
         .filter(|(_, l)| picked.contains(l))
         .map(|(n, _)| n)
@@ -1470,15 +1559,14 @@ fn ask_dirty(name: &str) -> OnDirty {
         return OnDirty::Fetch;
     }
     let labels: Vec<&str> = OnDirty::ALL.iter().map(|o| o.label()).collect();
+    plain_prompts();
     let picked = inquire::Select::new(
         &format!("{name} has local changes. How to sync it (stored per repo)?"),
         labels.clone(),
     )
     .prompt();
-    match picked {
-        Ok(l) => OnDirty::ALL[labels.iter().position(|x| *x == l).unwrap_or(0)],
-        Err(_) => OnDirty::Fetch,
-    }
+    let l = answered(picked, labels[0]);
+    OnDirty::ALL[labels.iter().position(|x| *x == l).unwrap_or(0)]
 }
 
 /// A local path (clone or folder of clones) or a GitHub URL (repo or owner).
@@ -2173,7 +2261,7 @@ fn list_ws(
     (order, desc, full): (Order, bool, bool),
     json: bool,
 ) -> Result<serde_json::Value> {
-    let rows = list_rows(ws, names, order, desc)?;
+    let rows = list_rows(ws, names, order, desc, &[]);
     let name = config::registry_name(&ws.file);
     if json {
         return Ok(list_block(ws, &rows));
@@ -2182,8 +2270,12 @@ fn list_ws(
     say!("config    {}", ws.file.display());
     say!("root      {}", ws.root().display());
     say!();
-    let rows: Vec<(&str, &Repo)> = rows.into_iter().map(|r| ("", r)).collect();
-    print_table(&rows, full, false);
+    if rows.is_empty() && !names.is_empty() {
+        say!("no repo matches {:?}", names.join(" "));
+    } else {
+        let rows: Vec<(&str, &Repo)> = rows.into_iter().map(|r| ("", r)).collect();
+        print_table(&rows, full, false);
+    }
     Ok(serde_json::Value::Null)
 }
 
@@ -2201,23 +2293,40 @@ fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
     })
 }
 
-/// The repos `names` select (all when empty), in `--order`, reversed with `desc`.
+/// The repos `words` select (all when empty), in `--order`, reversed with `desc`. A row stays
+/// when any word, ignoring case, is part of the repo's name, nickname, group or path, or of
+/// one of `extra` (the workspace's name and id under `--all`): `list to` finds `tools-code-sync`,
+/// `list alpha beta` lists both, as names on every command do.
 fn list_rows<'a>(
     ws: &'a Workspace,
-    names: &[String],
+    words: &[String],
     order: Order,
     desc: bool,
-) -> Result<Vec<&'a Repo>> {
-    let keys = ws.resolve_repos(names)?;
+    extra: &[&str],
+) -> Vec<&'a Repo> {
+    let words: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
     let mut rows: Vec<&Repo> = ws
         .repos()
-        .filter(|r| names.is_empty() || keys.contains(&r.path))
+        .filter(|r| {
+            words.is_empty()
+                || words.iter().any(|w| {
+                    [
+                        r.name.as_str(),
+                        r.nickname.as_deref().unwrap_or(""),
+                        r.group.as_deref().unwrap_or(""),
+                        r.path.as_str(),
+                    ]
+                    .iter()
+                    .chain(extra)
+                    .any(|f| f.to_lowercase().contains(w.as_str()))
+                })
+        })
         .collect();
     order.sort(&mut rows);
     if desc {
         rows.reverse();
     }
-    Ok(rows)
+    rows
 }
 
 /// The `list` table: `no.`, then (with `with_ws`) the workspace, then the shared columns.
