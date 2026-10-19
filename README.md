@@ -70,7 +70,7 @@ code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [
 code-sync add --mine [...]                    own repos + orgs via token
 code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
-code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh] [-y]
+code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-j N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
@@ -82,12 +82,13 @@ code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
 code-sync faq [WORDS...]                      common questions and the command that answers each (docs/FAQ.md)
-code-sync config                              where the files are: settings, workspaces dir, current and default workspace (also bare -C)
+code-sync config                              where the files are: settings, workspaces dir, current and default workspace (also bare -c)
 code-sync log [-n N] [--path] [--set PATH]    the workspace's event log: what changed and when (also --log)
 ```
 
 Short forms: `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
-list, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f` faq.
+list, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f` faq, `-C`
+completions (`-C bash`).
 `code-sync -s alpha` is `code-sync sync alpha`. A bare `-w` (no name
 after it) is the `workspace` command, whose subcommands have short forms
 too: `-w` or `-w -l` list, `-w -d NAME` / `-w -a NAME` default (activate),
@@ -107,7 +108,7 @@ Output that is piped or redirected, `--json`, `-q`, `completions`, `log
 --path` and the dashboard do without it, so scripts see data only.
 `--version` prints the same line, `-h` starts with it.
 
-Global flags on every command: `-C/--config FILE` (use this workspace file; bare `-C` prints where the files are),
+Global flags on every command: `-c/--config FILE` (use this workspace file; bare `-c` prints where the files are),
 `-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo every git
 command with its folder, `+ git -C DIR ...`; `-vv` adds each outcome), `-q`, `--json`, `--dry`.
 
@@ -356,7 +357,7 @@ include_forks = false
 
 ### Workspace: `~/.config/code-sync/workspaces/<name>.toml` or `./code-sync.toml`
 
-Every command without `-C`/`-w` walks up from the current directory to the
+Every command without `-c`/`-w` walks up from the current directory to the
 nearest `code-sync.toml` / `code-sync.json` (`init --local`), else uses the
 default workspace. `root` is where the repo paths start: `"."` for a local
 file, the folder's absolute path for a global one. Top-level `auth`,
@@ -428,7 +429,7 @@ changed). The dashboard's moves, removes, syncs and pushes land there too;
 its sync-flag toggles and column settings do not. `code-sync log` shows the
 path and the last 20 lines (`-n 50`, `-n 0` for all), `log --path` the path
 alone, `log --set PATH` stores another file in the workspace file (`""`
-off, `default` back). `code-sync -C` lists the file; `workspace rename`
+off, `default` back). `code-sync -c` lists the file; `workspace rename`
 moves it. Append-only, no rotation: a year of daily use is a few hundred KB.
 A local workspace writes `code-sync.log` into the folder: add it to
 `.gitignore` with the history file.

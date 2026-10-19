@@ -208,7 +208,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
     assert!(
         bash.matches(dynamic).count() > 20
             && bash.contains(&format!("{dynamic} -l -d -a -r"))
-            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -u -H -f -C"),
+            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -C -u -H -f -c"),
         "{bash}"
     );
     let zsh = csync(home.path(), home.path(), &["completions", "zsh"]);
@@ -691,8 +691,21 @@ fn json_envelope_on_every_command() {
         v["command"] == "workspace.list" && v["data"].is_array(),
         "{v}"
     );
-    // bare `-C` is `config`: where the files are
-    let (v, _) = doc(&["--json", "-C"]);
+    // bare `-c` is `config`: where the files are; `-C bash` is `completions bash`
+    let (v, _) = doc(&["--json", "-C", "bash"]);
+    assert!(
+        v["command"] == "completions" && v["data"]["shell"] == "bash",
+        "{v}"
+    );
+    let (v, ok) = doc(&["--json", "-c", "bash"]);
+    assert!(
+        !ok && v["error"]
+            .as_str()
+            .unwrap()
+            .contains("use `code-sync -C bash` (capital C)"),
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "-c"]);
     assert!(
         v["command"] == "config"
             && v["data"]["settings"]

@@ -185,8 +185,8 @@ const VERSION_LINE: &str = concat!(
     about = "Keep a set of git repositories cloned and up to date"
 )]
 struct Cli {
-    /// Workspace file to use (no walking up from cwd); bare `-C`: the `config` command
-    #[arg(short = 'C', long, global = true, value_name = "FILE")]
+    /// Workspace file to use (no walking up from cwd); bare `-c`: the `config` command
+    #[arg(short = 'c', long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
     /// Registered workspace by path, name or id (`s1`); default: the one whose folder you are in. Bare `-w`: the `workspace` command
     #[arg(short = 'w', long, global = true, value_name = "PATH|NAME|ID")]
@@ -329,7 +329,7 @@ enum Cmd {
         #[arg(long)]
         pull: bool,
         /// Parallel repos (1..32)
-        #[arg(short, long)]
+        #[arg(short = 'j', long)]
         concurrency: Option<usize>,
         /// Re-list GitHub groups first
         #[arg(long)]
@@ -412,6 +412,7 @@ enum Cmd {
         cmd: Option<WsCmd>,
     },
     /// Shell completion script to stdout (bash, zsh, fish); named after the binary you run it from
+    #[command(short_flag = 'C')]
     Completions {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
@@ -429,7 +430,7 @@ enum Cmd {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
-    /// Where the files are: settings, workspaces dir, the current and the default workspace (also bare `-C`)
+    /// Where the files are: settings, workspaces dir, the current and the default workspace (also bare `-c`)
     Config,
     /// The workspace's event log: what changed and when (also `--log`)
     #[command(long_flag = "log")]
@@ -513,11 +514,11 @@ fn main() -> std::process::ExitCode {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let is_flag = |a: &std::ffi::OsString| a.to_string_lossy().starts_with('-');
     let leading = args.iter().skip(1).take_while(|a| is_flag(a)).count();
-    // likewise a bare `-C` / `--config` is the `config` command (where the files are)
+    // likewise a bare `-c` / `--config` is the `config` command (where the files are)
     let bare = |j: usize, flag: &str| args[j] == flag && args.get(j + 1).is_none_or(is_flag);
     if let Some(j) = (1..=leading).find(|&j| bare(j, "-w")) {
         args[j] = "workspace".into();
-    } else if let Some(j) = (1..=leading).find(|&j| bare(j, "-C") || bare(j, "--config")) {
+    } else if let Some(j) = (1..=leading).find(|&j| bare(j, "-c") || bare(j, "--config")) {
         args[j] = "config".into();
     }
     let matches = cmd.clone().get_matches_from(&args);
@@ -545,6 +546,17 @@ fn main() -> std::process::ExitCode {
 fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
     git::VERBOSITY.store(cli.verbose, Ordering::Relaxed);
     // Every command a person reads opens with the version line; data for pipes and scripts
+    // `-c bash`: a shell name where a workspace file belongs is almost always `-C` mistyped
+    if let Some(p) = &cli.config
+        && ["bash", "zsh", "fish"].contains(&p.to_string_lossy().as_ref())
+        && !p.exists()
+    {
+        bail!(
+            "-c takes a workspace file; for the {} completion script use `code-sync -C {}` (capital C)",
+            p.display(),
+            p.display()
+        );
+    }
     // (--json, a redirected stdout, completion scripts, `log --path`) and the dashboard stay
     // clean, and -q is quiet.
     let data_only = matches!(

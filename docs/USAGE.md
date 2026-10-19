@@ -2,7 +2,7 @@
 
 Worked examples, one per situation. Every command accepts `--dry` before
 it (plan only, no questions), `-y` (no questions, defaults taken), and the
-workspace selectors `-w NAME` / `-C FILE`. Layout used below:
+workspace selectors `-w NAME` / `-c FILE`. Layout used below:
 
 ```
 ~/code/lab/                            workspace "lab" (its root)
@@ -50,7 +50,7 @@ code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p
 code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
 code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
 code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
-code-sync -C                    # where the files are: settings, workspaces dir, current workspace + history + log, default (= `config`)
+code-sync -c                    # where the files are: settings, workspaces dir, current workspace + history + log, default (= `config`)
 code-sync log                   # the event log (what changed, when): last 20 lines; -n 0 all, --path, --set PATH (= `--log`)
 ```
 

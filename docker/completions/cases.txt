@@ -35,6 +35,9 @@ all  | code-sync push --| +--all +--no-fetch +--yes
 all  | code-sync status --| +--fetch +--uncommitted +--behind +--full
 all  | code-sync refresh --| +--yes
 bash | code-sync history -| +-n
+bash | code-sync sync -| +-j +-c
+all  | code-sync --| +--config
+bash | code-sync -| +-C +-c
 all  | code-sync select --| +--help
 all  | code-sync tui --| +--help
 
