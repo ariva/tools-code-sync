@@ -39,7 +39,7 @@ all  | code-sync select --| +--help
 all  | code-sync tui --| +--help
 
 # workspace registry and completions themselves
-all  | code-sync workspace             | +list +default +activate +switch +rename
+all  | code-sync workspace             | +list +default +activate +switch +rename +renumber
 all  | code-sync workspace de| +default -list
 all  | code-sync workspace activate --| +--clear
 all  | code-sync workspace default --| +--clear

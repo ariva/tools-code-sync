@@ -475,6 +475,9 @@ enum WsCmd {
         #[arg(long)]
         clear: bool,
     },
+    /// Give the ids out again in registry order, closing the gaps removed workspaces left (`s1 s3` -> `s1 s2`)
+    #[command(short_flag = 'n')]
+    Renumber,
     /// Rename a global workspace: its file, history and registry entry (a --local one is named by its folder)
     #[command(short_flag = 'r')]
     Rename {
@@ -665,6 +668,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             *WS_FILE.lock().unwrap() = Some(file.clone());
             if !global.workspaces.contains(&file) {
                 global.workspaces.push(file.clone());
+                global.assign_ids();
             }
             if !local && !no_default {
                 global.default_workspace = Some(file.clone());
@@ -1400,6 +1404,9 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             );
             for w in global.workspaces.iter_mut() {
                 if config::registry_file(w).as_deref() == Some(file.as_path()) {
+                    if let Some(id) = global.ids.remove(&w.to_string_lossy().to_string()) {
+                        global.ids.insert(target.to_string_lossy().to_string(), id);
+                    }
                     *w = target.clone();
                 }
             }
@@ -1416,6 +1423,25 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         Some(Cmd::Workspace {
             cmd: None | Some(WsCmd::List { names: false }),
         }) => {
+            workspace_list(&global, cli.json)?;
+            Ok(ok)
+        }
+        Some(Cmd::Workspace {
+            cmd: Some(WsCmd::Renumber),
+        }) => {
+            let mut global = global;
+            let before = config::registry_ids(&global);
+            global.renumber_ids();
+            config::save_global(&global)?;
+            let after = config::registry_ids(&global);
+            for (w, (b, a)) in global.workspaces.iter().zip(before.iter().zip(&after)) {
+                if b != a {
+                    say!("{} {b} -> {a}", config::registry_name(w));
+                    if let Ok(ws) = Workspace::load(w) {
+                        ws.log("workspace", &format!("id {b} -> {a}"));
+                    }
+                }
+            }
             workspace_list(&global, cli.json)?;
             Ok(ok)
         }

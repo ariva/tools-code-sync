@@ -125,6 +125,16 @@ fn init_global_then_add_from_anywhere_and_sync() {
         list.contains("*> w1   ws ") && list.contains("   w2   ws-2 "),
         "ids in registry order, default = current from outside every root: {list}"
     );
+    assert!(
+        std::fs::read_to_string(&settings)
+            .unwrap()
+            .contains("[ids]"),
+        "ids are stored in the settings file"
+    );
+    assert!(
+        csync(&home, tmp.path(), &["workspace", "renumber"]).contains("   w2   ws-2 "),
+        "nothing to renumber yet"
+    );
     // inside a registered root that is not the default, that workspace is the current one
     let list = csync(&home, &other, &["workspace", "list"]);
     assert!(
@@ -915,8 +925,24 @@ fn workspace_rename_moves_file_history_and_registry() {
         "the log follows the rename: {log}"
     );
     let list = csync(&home, &ws, &["workspace", "list"]);
-    assert!(list.starts_with("*> l1   lab"), "default follows: {list}");
+    assert!(
+        list.starts_with("*> w1   lab"),
+        "default follows, the id sticks to the entry: {list}"
+    );
+    assert!(csync(&home, &ws, &["-w", "w1", "list"]).contains("workspace lab"));
+    // renumber realigns the letter with the new name and says so
+    let out = csync(&home, &ws, &["workspace", "renumber"]);
+    assert!(
+        out.starts_with("lab w1 -> l1\n") && out.contains("*> l1   lab"),
+        "{out}"
+    );
     assert!(csync(&home, &ws, &["-w", "l1", "list"]).contains("workspace lab"));
+    assert!(
+        std::fs::read_to_string(dir.join("lab.log"))
+            .unwrap()
+            .contains(" workspace id w1 -> l1"),
+        "the renumber is logged"
+    );
     assert!(csync(&home, &ws, &["-w", "lab", "list"]).contains("workspace lab"));
     assert!(
         !run(&home, &ws, &["workspace", "rename", "lab", "lab"])

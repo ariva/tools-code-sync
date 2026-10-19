@@ -100,6 +100,36 @@ fn walk_up_and_prefer_toml() {
 }
 
 #[test]
+fn ids_are_stable_until_renumbered() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = |n: &str| dir.path().join(format!("{n}.toml"));
+    let mut g = Global {
+        workspaces: vec![f("sun"), f("sea"), f("sky"), f("rain")],
+        ..Global::default()
+    };
+    assert!(g.assign_ids());
+    assert_eq!(registry_ids(&g), ["s1", "s2", "s3", "r1"]);
+    assert!(!g.assign_ids(), "nothing new, nothing changes");
+    // the middle one goes: the others keep their ids, the gap stays
+    g.workspaces.remove(1);
+    assert!(g.assign_ids());
+    assert_eq!(registry_ids(&g), ["s1", "s3", "r1"]);
+    // a new s-workspace gets the next number, never a recycled one
+    g.workspaces.push(f("snow"));
+    g.assign_ids();
+    assert_eq!(registry_ids(&g), ["s1", "s3", "r1", "s4"]);
+    // renumber closes the gaps, in registry order
+    g.renumber_ids();
+    assert_eq!(registry_ids(&g), ["s1", "s2", "r1", "s3"]);
+    // a Global built without ids (older file) is numbered the same way on the fly
+    let fresh = Global {
+        workspaces: g.workspaces.clone(),
+        ..Global::default()
+    };
+    assert_eq!(registry_ids(&fresh), ["s1", "s2", "r1", "s3"]);
+}
+
+#[test]
 fn resolve_order() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -77,7 +77,7 @@ code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   re
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
-code-sync workspace [list | default [PATH|NAME|ID] | default --clear | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
+code-sync workspace [list | default [PATH|NAME|ID] | default --clear | renumber | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
 code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
@@ -112,12 +112,14 @@ Global flags on every command: `-C/--config FILE` (use this workspace file; bare
 command with its folder, `+ git -C DIR ...`; `-vv` adds each outcome), `-q`, `--json`, `--dry`.
 
 Every registered workspace has a short id: the first letter of its name
-and a number, in registration order (`repos` = `r1`, `storytold` = `s1`,
-a second s-name = `s2`). `workspace list` shows it; it works wherever a
-name does: `-w s1`, `workspace activate s1`, `move alpha --into-workspace
-r1`. A name wins when both match. Ids are derived, not stored, so
-removing an entry from the registry renumbers the later ones of that
-letter.
+and a number (`repos` = `r1`, `storytold` = `s1`, the next s-name = `s2`).
+`workspace list` shows it; it works wherever a name does: `-w s1`,
+`workspace activate s1`, `move alpha --into-workspace r1`. A name wins
+when both match. Ids are handed out once and stored in `settings.toml`
+(`[ids]`), so they never move under you: remove `s2` and `s1`, `s3` stay
+`s1`, `s3`; the next s-workspace becomes `s4`; `workspace rename` keeps the
+id too. `workspace renumber` (bare `-w -n`) gives them out again from the
+current names in registry order and prints every change.
 
 `--json` turns every command into one JSON document on stdout (nothing
 else is printed there), same envelope as psm:
@@ -346,6 +348,10 @@ submodules = false
 [defaults.filters]
 include_archived = false
 include_forks = false
+
+[ids]                         # short ids, handed out once; `workspace renumber` redoes them
+"/home/me/.config/code-sync/workspaces/src.toml" = "s1"
+"/home/me/oss/code-sync.toml" = "o1"
 ```
 
 ### Workspace: `~/.config/code-sync/workspaces/<name>.toml` or `./code-sync.toml`

@@ -222,6 +222,52 @@ pub struct Global {
     pub workspaces: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_workspace: Option<PathBuf>,
+    /// Short id per registry entry (`"/path/to/lab.toml" = "l1"`), stored so an id never
+    /// changes under a user: a removed workspace leaves a gap, `workspace renumber` closes it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ids: std::collections::BTreeMap<String, String>,
+}
+
+impl Global {
+    /// Give every registry entry without an id the next free one for its letter (the name's
+    /// first letter, lowercased, `x` when not a letter or digit; `s1`, `s2`, ...), drop ids of
+    /// entries no longer registered. True when something changed and the file should be saved.
+    pub fn assign_ids(&mut self) -> bool {
+        let keys: Vec<String> = self
+            .workspaces
+            .iter()
+            .map(|w| w.to_string_lossy().to_string())
+            .collect();
+        let before = self.ids.len();
+        self.ids.retain(|k, _| keys.contains(k));
+        let mut changed = self.ids.len() != before;
+        for (w, key) in self.workspaces.iter().zip(&keys) {
+            if self.ids.contains_key(key) {
+                continue;
+            }
+            let c = registry_name(w)
+                .chars()
+                .next()
+                .map(|c| c.to_ascii_lowercase())
+                .filter(char::is_ascii_alphanumeric)
+                .unwrap_or('x');
+            let next = self
+                .ids
+                .values()
+                .filter_map(|id| id.strip_prefix(c)?.parse::<usize>().ok())
+                .max()
+                .unwrap_or(0)
+                + 1;
+            self.ids.insert(key.clone(), format!("{c}{next}"));
+            changed = true;
+        }
+        changed
+    }
+    /// Start over: ids in registry order with no gaps (`workspace renumber`).
+    pub fn renumber_ids(&mut self) {
+        self.ids.clear();
+        self.assign_ids();
+    }
 }
 
 /// Schema version written into every file; `update` rewrites older files.
@@ -793,7 +839,12 @@ pub fn global_path() -> PathBuf {
 pub fn load_global() -> Result<Global> {
     let p = global_path();
     if p.is_file() {
-        load(&p)
+        let mut g: Global = load(&p)?;
+        // ids are handed out once and kept; a file from before they existed gets them now
+        if g.assign_ids() {
+            save_global(&g)?;
+        }
+        Ok(g)
     } else {
         Ok(Global {
             version: VERSION,
@@ -863,28 +914,16 @@ pub fn workspace_around(global: &Global, cwd: &Path) -> Option<PathBuf> {
         .map(|(_, f)| f)
 }
 
-/// Short id of every registry entry, in registry order: the name's first letter
-/// (lowercased; `x` when it is not a letter or digit) and a counter per letter, so
-/// `repos`, `storytold`, `scratch` are `r1`, `s1`, `s2`. Derived, never stored:
-/// `init` appends, so ids stay put as workspaces are added.
-/// ponytail: an entry removed from the registry renumbers the ones after it with
-/// the same letter; store the id in the global file if that ever matters.
+/// The id of every registry entry, in registry order, from `Global::ids` (`r1`, `s1`, `s2`;
+/// see `assign_ids`). An entry without one yet (a `Global` built in memory) is numbered on
+/// the fly the same way, without touching the file.
 pub fn registry_ids(global: &Global) -> Vec<String> {
-    let mut seen: std::collections::HashMap<char, usize> = Default::default();
+    let mut g = global.clone();
+    g.assign_ids();
     global
         .workspaces
         .iter()
-        .map(|w| {
-            let c = registry_name(w)
-                .chars()
-                .next()
-                .map(|c| c.to_ascii_lowercase())
-                .filter(char::is_ascii_alphanumeric)
-                .unwrap_or('x');
-            let n = seen.entry(c).or_insert(0);
-            *n += 1;
-            format!("{c}{n}")
-        })
+        .map(|w| g.ids[&w.to_string_lossy().to_string()].clone())
         .collect()
 }
 
