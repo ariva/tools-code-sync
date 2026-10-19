@@ -178,6 +178,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "history",
         "completions",
         "faq",
+        "config",
         "list",
         "ls",
         "--all-workspaces",
@@ -577,6 +578,32 @@ fn json_envelope_on_every_command() {
     assert!(
         v["command"] == "workspace.list" && v["data"].is_array(),
         "{v}"
+    );
+    // bare `-C` is `config`: where the files are
+    let (v, _) = doc(&["--json", "-C"]);
+    assert!(
+        v["command"] == "config"
+            && v["data"]["settings"]
+                .as_str()
+                .unwrap()
+                .ends_with("settings.toml")
+            && v["data"]["workspace"]
+                .as_str()
+                .unwrap()
+                .ends_with("ws.toml")
+            && v["data"]["default"].as_str().unwrap().ends_with("ws.toml")
+            && v["data"]["history"]
+                .as_str()
+                .unwrap()
+                .ends_with("ws.history.json"),
+        "{v}"
+    );
+    let text = csync(&home, &ws, &["config"]);
+    assert!(
+        text.starts_with("settings    ")
+            && text.contains("\nworkspace   ")
+            && text.contains("(current: ws)"),
+        "{text}"
     );
     let (v, _) = doc(&["--json", "workspace", "list", "--names"]);
     assert_eq!(v["data"], serde_json::json!(["w1", "ws"]), "{v}");

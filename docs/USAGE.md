@@ -50,6 +50,7 @@ code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p
 code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
 code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
 code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
+code-sync -C                    # where the files are: settings, workspaces dir, current workspace + history, default (= `config`)
 ```
 
 A dirty repo met for the first time asks: `f` fetch only (default), `s`

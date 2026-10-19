@@ -172,7 +172,7 @@ fn envelope(
     about = "Keep a set of git repositories cloned and up to date"
 )]
 struct Cli {
-    /// Workspace file to use (no walking up from cwd)
+    /// Workspace file to use (no walking up from cwd); bare `-C`: the `config` command
     #[arg(short = 'C', long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
     /// Registered workspace by path, name or id (`s1`); default: the one whose folder you are in. Bare `-w`: the `workspace` command
@@ -413,6 +413,8 @@ enum Cmd {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
+    /// Where the files are: settings, workspaces dir, the current and the default workspace (also bare `-C`)
+    Config,
     /// Common questions and the command that answers each (docs/FAQ.md)
     ///
     /// Words filter the list, every word must match, ignoring case: `code-sync faq token`;
@@ -479,9 +481,12 @@ fn main() -> std::process::ExitCode {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let is_flag = |a: &std::ffi::OsString| a.to_string_lossy().starts_with('-');
     let leading = args.iter().skip(1).take_while(|a| is_flag(a)).count();
-    if let Some(j) = (1..=leading).find(|&j| args[j] == "-w" && args.get(j + 1).is_none_or(is_flag))
-    {
+    // likewise a bare `-C` / `--config` is the `config` command (where the files are)
+    let bare = |j: usize, flag: &str| args[j] == flag && args.get(j + 1).is_none_or(is_flag);
+    if let Some(j) = (1..=leading).find(|&j| bare(j, "-w")) {
         args[j] = "workspace".into();
+    } else if let Some(j) = (1..=leading).find(|&j| bare(j, "-C") || bare(j, "--config")) {
+        args[j] = "config".into();
     }
     let matches = cmd.clone().get_matches_from(&args);
     let (command, options) = given(&cmd, &matches);
@@ -1414,6 +1419,63 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 _ => say!(
                     "completions: unknown shell; run `code-sync completions <bash|zsh|fish>` by hand"
                 ),
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Config) => {
+            let exists = |p: &Path| if p.exists() { "" } else { "   (missing)" };
+            let settings = config::global_path();
+            let dir = config::workspaces_dir();
+            let current = config::resolve(
+                &global,
+                cli.config.as_deref(),
+                cli.workspace.as_deref(),
+                &cwd,
+            );
+            let default = global.default_workspace.clone();
+            jset("config_dir", config::global_dir());
+            jset("settings", &settings);
+            jset("workspaces_dir", &dir);
+            jset("workspace", current.as_ref().ok());
+            jset(
+                "history",
+                current
+                    .as_ref()
+                    .ok()
+                    .map(|f| f.with_extension("history.json")),
+            );
+            jset("default", &default);
+            jset("xdg_config_home", std::env::var_os("XDG_CONFIG_HOME"));
+            say!("settings    {}{}", settings.display(), exists(&settings));
+            say!("workspaces  {}{}", dir.display(), exists(&dir));
+            match &current {
+                Ok(f) => {
+                    say!(
+                        "workspace   {}   (current: {})",
+                        f.display(),
+                        config::registry_name(f)
+                    );
+                    say!(
+                        "history     {}{}",
+                        f.with_extension("history.json").display(),
+                        exists(&f.with_extension("history.json"))
+                    );
+                }
+                Err(e) => say!("workspace   none here ({e})"),
+            }
+            match &default {
+                Some(d) => say!("default     {}{}", d.display(), exists(d)),
+                None => say!("default     none"),
+            }
+            if let Some(x) = std::env::var_os("XDG_CONFIG_HOME") {
+                say!(
+                    "(XDG_CONFIG_HOME={} decides the config dir)",
+                    x.to_string_lossy()
+                );
+            } else {
+                say!(
+                    "(set XDG_CONFIG_HOME to move the config dir; init --local keeps a workspace file in its folder)"
+                );
             }
             Ok(ok)
         }

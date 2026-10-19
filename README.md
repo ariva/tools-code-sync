@@ -82,6 +82,7 @@ code-sync history [-n N]                      last sync runs
 code-sync update [--shell bash|zsh|fish]      after install: files to current schema, completions
 code-sync completions bash|zsh|fish           completion script to stdout
 code-sync faq [WORDS...]                      common questions and the command that answers each (docs/FAQ.md)
+code-sync config                              where the files are: settings, workspaces dir, current and default workspace (also bare -C)
 ```
 
 Short forms: `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
@@ -99,7 +100,7 @@ flag forms (`-<TAB>`, `-w -<TAB>`). An alias (`alias gss=code-sync`) needs
 one line after sourcing the script: `complete -F _code__sync gss`. Run
 `code-sync update` after an upgrade so the installed scripts match.
 
-Global flags on every command: `-C/--config FILE` (use this workspace file),
+Global flags on every command: `-C/--config FILE` (use this workspace file; bare `-C` prints where the files are),
 `-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo git
 commands), `-q`, `--json`, `--dry`.
 
@@ -133,7 +134,7 @@ clap id; `workspace` is the resolved file or null. `data` per command:
 `sync` / `push` {plan, repos, summary}, `move` / `remove` {plan, moved |
 removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
 rows, `list` {workspace, config, root, repos} or an array, `workspace list`
-rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `history` runs, `update` {settings,
+rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `config` {config_dir, settings, workspaces_dir, workspace, history, default, xdg_config_home}, `history` runs, `update` {settings,
 workspaces, completions}, `completions` {shell, binary, script}, `faq` rows
 {number, section, question, answer, more}. A failed
 command keeps the envelope, adds `error` and exits non-zero. The dashboard

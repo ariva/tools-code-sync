@@ -14,7 +14,7 @@ two can never disagree: edit the tables here and rebuild.
 
 | # | Question | Answer | More |
 |---|---|---|---|
-| 1.1 | Where is my config? | `~/.config/code-sync/settings.toml` (global) and `~/.config/code-sync/workspaces/<folder>.toml` (one per workspace); `init --local` keeps `code-sync.toml` in the folder; `code-sync workspace list` shows every file | [configuration](../README.md#configuration) |
+| 1.1 | Where is my config? | `code-sync -C` (= `config`) prints every path: `~/.config/code-sync/settings.toml` (global), `~/.config/code-sync/workspaces/<folder>.toml` (one per workspace), the current one and its history; `$XDG_CONFIG_HOME` moves the dir; `init --local` keeps `code-sync.toml` in the folder; `code-sync workspace list` shows every file | [configuration](../README.md#configuration) |
 | 1.2 | GitHub says 64 repos, `add` recorded 50. Where are the rest? | forks and archived repos are skipped by default: `add <owner> --include-forks --include-archived`; they land in `<owner>/forks/` and `<owner>/archived/` | [set up](USAGE.md#set-up-and-fill-a-workspace) |
 | 1.3 | What does `add --mine` need? | a token: `$GITHUB_TOKEN`, then `$GH_TOKEN`, then `gh auth token`; public owners work without one (60 requests/hour) | [tokens](../README.md#tokens) |
 | 1.4 | Two folders with the same name? | the second `init` becomes `<name>-2.toml`; `init --name other` picks a name; `-w NAME` matches the file stem | [set up](USAGE.md#set-up-and-fill-a-workspace) |
