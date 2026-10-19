@@ -96,21 +96,28 @@ too: `-w` or `-w -l` list, `-w -d NAME` / `-w -a NAME` default (activate),
 lists workspace `lab`.
 
 Shell completion offers workspace names and ids after `-w`,
-`--into-workspace` and for `workspace default|rename` (bash, zsh, fish;
-they ask the installed binary at completion time), and in bash also the
-flag forms (`-<TAB>`, `-w -<TAB>`). An alias (`alias gss=code-sync`) needs
+`--into-workspace` and for `workspace default|rename`, and repo names,
+nicknames and groups of the selected workspace after `list`, `sync`,
+`push`, `status`, `remove`, `move` and `set` (`gss -w lab sync <TAB>`;
+bash, zsh, fish ask the installed binary at completion time). In bash the
+flag forms are offered too (`-<TAB>`, `-w -<TAB>`) and understood, so `gss
+-w lab -l <TAB>` completes like `list`. An alias (`alias gss=code-sync`) needs
 one line after sourcing the script: `complete -F _code__sync gss`. Run
 `code-sync update` after an upgrade so the installed scripts match.
 
 On a terminal every command a person reads opens with the version line,
 `code-sync 1.0.0 (built 2026-10-19, commit 8f270a3)`, then a blank line.
-Output that is piped or redirected, `--json`, `-q`, `completions`, `log
+Output that is piped or redirected, `--json`, `-Q`, `completions`, `log
 --path` and the dashboard do without it, so scripts see data only.
-`--version` prints the same line, `-h` starts with it.
+`-v` / `--version` prints the same line, `-h` starts with it.
 
-Global flags on every command: `-c/--config FILE` (use this workspace file; bare `-c` prints where the files are),
-`-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo every git
-command with its folder, `+ git -C DIR ...`; `-vv` adds each outcome), `-q`, `--json`, `--dry`.
+Global flags, accepted before or after the command: `-c/--config FILE` (use this workspace file; bare `-c` prints where the files are),
+`-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-V` (echo every git
+command with its folder, `+ git -C DIR ...`; `-VV` adds each outcome), `-Q`, `--json`. `--dry` goes
+before the command only (`code-sync --dry sync`). Completion offers each
+command just what it can use: `faq`, `completions` and `update` take no
+workspace selector, `--dry` is not offered after a command, and
+`completions` lists bash, zsh and fish.
 
 Every registered workspace has a short id: the first letter of its name
 and a number (`repos` = `r1`, `storytold` = `s1`, the next s-name = `s2`).

@@ -7,7 +7,8 @@
 all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update +remove +move +list +set +faq +config +log
 all  | code-sync sy| +sync -status
 all  | code-sync st| +status -sync
-all  | code-sync --| +--config +--workspace +--verbose +--quiet +--json +--dry
+all  | code-sync --| +--config +--workspace +--verbose +--quiet +--json +--dry +--version
+bash | code-sync -| +-v +-V +-Q
 
 # init / add: where config lives, what gets synced
 all  | code-sync init --| +--local +--name +--no-default +--root +--auth +--format
@@ -30,7 +31,11 @@ all  | code-sync add x --| +--depth +--yes
 all  | code-sync sync --| +--all +--fetch-only +--pull +--concurrency +--refresh +--yes
 all  | code-sync sync a b --| +--fetch-only
 all  | code-sync --dry | +sync +push +add +remove +refresh
-all  | code-sync sync --| ---dry-run
+all  | code-sync sync --| ---dry-run ---dry
+all  | code-sync faq --| +--json +--verbose ---workspace ---config ---dry
+all  | code-sync completions --| +--json ---workspace
+all  | code-sync update --| +--shell ---workspace ---config
+all  | code-sync workspace list --| +--json ---names
 all  | code-sync push --| +--all +--no-fetch +--yes
 all  | code-sync status --| +--fetch +--uncommitted +--behind +--full
 all  | code-sync refresh --| +--yes
@@ -52,8 +57,19 @@ all  | code-sync log --| +--path +--set
 bash | code-sync log -| +-n
 # flag forms of the commands (bash word lists only) and workspace names / ids from the binary (lab = l1, registered in the Dockerfile)
 bash | code-sync -| +-s +-l +-f +-w
-bash | code-sync -w -| +-l +-d +-a +-r
-bash | code-sync workspace -| +-l +-d +-r
+bash | code-sync -w -| +-l +-d +-a +-n +-r
+bash | code-sync workspace -| +-l +-d +-n +-r
+# repo names, nicknames and groups of the selected workspace (alpha / main / tools, see the Dockerfile) after a repo command
+all  | code-sync -w lab sync | +alpha +main +tools
+all  | code-sync -w l1 list | +alpha
+all  | code-sync -w lab status | +alpha
+all  | code-sync -w lab set | +alpha +main
+all  | code-sync -w lab add | -alpha
+bash | code-sync -w lab -l | +alpha
+bash | code-sync -w lab -s | +alpha +--fetch-only
+bash | code-sync -l --| +--all +--order +--full ---names
+bash | code-sync -S --| +--fetch +--uncommitted
+bash | code-sync --log -| +-n
 all  | code-sync -w | +lab +l1
 all  | code-sync --workspace | +lab +l1
 all  | code-sync sync -w | +lab +l1
@@ -62,7 +78,7 @@ all  | code-sync workspace default | +lab +l1
 all  | code-sync workspace activate | +lab +l1
 all  | code-sync workspace rename | +lab +l1
 all  | csync -w | +lab +l1
-all  | code-sync completions           | +bash +zsh +fish
+all  | code-sync completions           | +bash +zsh +fish -powershell -elvish
 # clap's bash script offers a subcommand's words at every position, so this is zsh/fish only
 zsh,fish | code-sync completions bash  | -bash -zsh
 all  | code-sync update --| +--shell

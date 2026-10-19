@@ -203,15 +203,90 @@ fn completions_name_the_binary_and_cover_the_commands() {
         assert!(bash.contains(w), "bash script lacks {w:?}");
     }
     assert!(bash.contains("complete -F _code__sync"), "{bash}");
+    // a command offers only what it can use: no workspace selectors on faq / completions /
+    // update, no `--dry` after a command (it goes before), no internal `--names`
+    let block = |name: &str| -> String {
+        let label = format!("        code__sync__subcmd__{name})\n");
+        let start = bash
+            .find(&label)
+            .unwrap_or_else(|| panic!("no block {name}"));
+        bash[start..].lines().nth(1).unwrap().to_string()
+    };
+    for b in ["faq", "completions", "update"] {
+        let opts = block(b);
+        assert!(
+            !opts.contains("--workspace") && !opts.contains(" -w ") && !opts.contains("--config"),
+            "{b}: {opts}"
+        );
+    }
+    assert!(block("faq").contains("--json") && block("faq").contains("--verbose"));
+    assert!(!block("init").contains("--dry") && !block("sync").contains("--dry"));
+    assert!(
+        bash.contains(" --dry ") || bash.contains("--dry --"),
+        "top level keeps --dry"
+    );
+    assert!(!block("workspace__subcmd__list").contains("--names"));
+    assert!(
+        block("completions").ends_with("bash zsh fish\""),
+        "{}",
+        block("completions")
+    );
+    // flag forms reach the command's block; repo names come from the binary for repo commands
+    assert!(
+        bash.contains("            code__sync,-l)\n                cmd=\"code__sync__subcmd__list\"")
+            && bash.contains("            code__sync,--log)\n                cmd=\"code__sync__subcmd__log\"")
+            && bash.contains("            code__sync__subcmd__workspace,-d)\n                cmd=\"code__sync__subcmd__workspace__subcmd__default\"")
+            && bash.contains("            code__sync__subcmd__workspace,-a)\n"),
+        "flag dispatch: {bash}"
+    );
+    assert!(
+        bash.starts_with("_code__sync_repos() {")
+            && bash.contains("code-sync \"${args[@]}\" list --names 2>/dev/null"),
+        "{bash}"
+    );
+    for b in ["list", "sync", "status", "set"] {
+        let label = format!("        code__sync__subcmd__{b})\n");
+        let start = bash.find(&label).unwrap();
+        let end = start + bash[start..].find("\n            ;;\n").unwrap();
+        assert!(
+            bash[start..end].contains("compgen -W \"${opts} $(_code__sync_repos)\" -- \"${cur}\"")
+                && !bash[start..end]
+                    .lines()
+                    .any(|l| l.contains("opts=") && l.contains("--names")),
+            "{b} offers repo names, not the helper flag"
+        );
+    }
     // dynamic parts: workspace names and ids from the binary, flag forms in the word lists
     let dynamic = "$(code-sync workspace list --names 2>/dev/null)";
     assert!(
         bash.matches(dynamic).count() > 20
-            && bash.contains(&format!("{dynamic} -l -d -a -r"))
-            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -C -u -H -f -c"),
+            && bash.contains(&format!("{dynamic} -l -d -a -n -r"))
+            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -C -u -H -f -v -c -w -V -Q -h"),
         "{bash}"
     );
     let zsh = csync(home.path(), home.path(), &["completions", "zsh"]);
+    let zsh_faq = zsh
+        .split("\n(faq)\n")
+        .nth(1)
+        .and_then(|s| s.split("&& ret=0").next())
+        .unwrap();
+    assert!(
+        !zsh_faq.contains("--workspace=")
+            && !zsh_faq.contains("'-c+[")
+            && zsh_faq.contains("'--json["),
+        "{zsh_faq}"
+    );
+    assert!(
+        !zsh.contains("'--names["),
+        "hidden helper flag stays hidden"
+    );
+    assert!(
+        zsh.contains("_code-sync_repos() {")
+            && zsh.contains("$(code-sync $sel list --names 2>/dev/null)")
+            && zsh.contains(":_code-sync_repos' \\")
+            && !zsh.contains("'*:targets -- https/git@/ssh URLs, or paths (one clone, or a folder of clones):_code-sync_repos"),
+        "zsh repo names on the repo positionals, not on add: {zsh}"
+    );
     assert!(
         zsh.contains("#compdef code-sync")
             && zsh.contains("_code-sync_workspaces() {")
@@ -224,6 +299,20 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "{zsh}"
     );
     let fish = csync(home.path(), home.path(), &["completions", "fish"]);
+    assert!(
+        !fish.contains("using_subcommand faq\" -s w -l workspace")
+            && !fish.contains("using_subcommand completions\" -s c -l config")
+            && !fish.contains(" -l names")
+            && fish.contains("using_subcommand faq\" -l json"),
+        "{fish}"
+    );
+    assert!(
+        fish.contains("function __fish_code_sync_repos")
+            && fish.contains("using_subcommand sync\" -f -a \"(__fish_code_sync_repos)\"")
+            && !fish.contains("using_subcommand add\" -f -a \"(__fish_code_sync_repos)\"")
+            && !fish.contains(" -l names"),
+        "{fish}"
+    );
     assert!(
         fish.contains("complete -c code-sync")
             && fish.contains("-s w -l workspace -d ")
@@ -730,6 +819,9 @@ fn json_envelope_on_every_command() {
             && text.contains("(current: ws)"),
         "{text}"
     );
+    let (v, _) = doc(&["--json", "list", "--names"]);
+    assert_eq!(v["data"], serde_json::json!(["one"]), "{v}");
+    assert_eq!(csync(&home, &ws, &["list", "--names"]), "one\n");
     let (v, _) = doc(&["--json", "workspace", "list", "--names"]);
     assert_eq!(v["data"], serde_json::json!(["w1", "ws"]), "{v}");
     assert_eq!(

@@ -181,27 +181,31 @@ const VERSION_LINE: &str = concat!(
 #[command(
     name = "code-sync",
     version = concat!(env!("CARGO_PKG_VERSION"), " (built ", env!("CODE_SYNC_BUILD_DATE"), ", commit ", env!("CODE_SYNC_GIT_HASH"), ")"),
+    disable_version_flag = true,
     before_help = VERSION_LINE,
     about = "Keep a set of git repositories cloned and up to date"
 )]
 struct Cli {
+    /// Print version
+    #[arg(short = 'v', long, action = clap::ArgAction::Version)]
+    version: (),
     /// Workspace file to use (no walking up from cwd); bare `-c`: the `config` command
     #[arg(short = 'c', long, global = true, value_name = "FILE")]
     config: Option<PathBuf>,
     /// Registered workspace by path, name or id (`s1`); default: the one whose folder you are in. Bare `-w`: the `workspace` command
     #[arg(short = 'w', long, global = true, value_name = "PATH|NAME|ID")]
     workspace: Option<String>,
-    /// Echo every git command with its folder (-vv: each outcome too)
-    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    /// Echo every git command with its folder (-VV: each outcome too)
+    #[arg(short = 'V', long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
     /// Only errors
-    #[arg(short, long, global = true)]
+    #[arg(short = 'Q', long, global = true)]
     quiet: bool,
     /// Machine-readable output
     #[arg(long, global = true)]
     json: bool,
-    /// Show what sync / push / add / move / remove / refresh would do, change nothing
-    #[arg(long, global = true)]
+    /// Before the command: show what sync / push / add / move / remove / refresh would do, change nothing
+    #[arg(long)]
     dry: bool,
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -362,6 +366,9 @@ enum Cmd {
         /// Every registered workspace: one table, workspace first (--json: one block per workspace)
         #[arg(long, visible_alias = "all-workspaces")]
         all: bool,
+        /// Repo names, nicknames and groups only, one per line (what shell completion offers)
+        #[arg(long = "names", hide = true)]
+        names_only: bool,
         /// Column to sort by (`file` = the order in the workspace file)
         #[arg(long, value_enum, default_value_t = Order::Group)]
         order: Order,
@@ -415,14 +422,14 @@ enum Cmd {
     #[command(short_flag = 'C')]
     Completions {
         #[arg(value_enum)]
-        shell: clap_complete::Shell,
+        shell: Shell,
     },
     /// After install or upgrade: files to the current schema, completions for code-sync and csync
     #[command(short_flag = 'u')]
     Update {
         /// Shell to write completions for (default: $SHELL)
         #[arg(long, value_enum)]
-        shell: Option<clap_complete::Shell>,
+        shell: Option<Shell>,
     },
     /// Last sync runs
     #[command(short_flag = 'H')]
@@ -454,6 +461,41 @@ enum Cmd {
         /// Words (or a row number) every shown row must contain
         words: Vec<String>,
     },
+}
+
+/// The shells the scripts are generated and patched for (`clap_complete` knows more, but
+/// `update` and the fixes in `completion_script` cover these three).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl Shell {
+    fn clap(self) -> clap_complete::Shell {
+        match self {
+            Shell::Bash => clap_complete::Shell::Bash,
+            Shell::Zsh => clap_complete::Shell::Zsh,
+            Shell::Fish => clap_complete::Shell::Fish,
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Shell::Bash => "bash",
+            Shell::Zsh => "zsh",
+            Shell::Fish => "fish",
+        }
+    }
+    /// From `$SHELL`, when it is one of the three.
+    fn from_env() -> Option<Shell> {
+        match clap_complete::Shell::from_env()? {
+            clap_complete::Shell::Bash => Some(Shell::Bash),
+            clap_complete::Shell::Zsh => Some(Shell::Zsh),
+            clap_complete::Shell::Fish => Some(Shell::Fish),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -558,7 +600,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         );
     }
     // (--json, a redirected stdout, completion scripts, `log --path`) and the dashboard stay
-    // clean, and -q is quiet.
+    // clean, and -Q is quiet.
     let data_only = matches!(
         cli.cmd,
         None | Some(Cmd::Tui) | Some(Cmd::Select) | Some(Cmd::Completions { .. })
@@ -1242,11 +1284,30 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         Some(Cmd::List {
             names,
             all,
+            names_only,
             order,
             asc: _,
             desc,
             full,
         }) => {
+            if names_only {
+                let ws = open(&global)?;
+                let mut words: Vec<String> = ws
+                    .repos()
+                    .flat_map(|r| {
+                        [Some(r.name.clone()), r.nickname.clone(), r.group.clone()]
+                            .into_iter()
+                            .flatten()
+                    })
+                    .collect();
+                words.sort();
+                words.dedup();
+                jdata(&words);
+                for w in words {
+                    say!("{w}");
+                }
+                return Ok(ok);
+            }
             let sort = (order, desc, full);
             if !all {
                 let ws = open(&global)?;
@@ -1503,9 +1564,9 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                         .map(|f| f.to_string_lossy().to_string())
                 })
                 .unwrap_or_else(|| "code-sync".into());
-            let script = completion_script(shell, &bin);
+            let script = completion_script(shell.clap(), &bin);
             if json_mode() {
-                jset("shell", shell.to_string());
+                jset("shell", shell.name());
                 jset("binary", &bin);
                 jset("script", &script);
             } else {
@@ -1554,15 +1615,14 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     }
                 }
             }
-            use clap_complete::Shell;
             match shell.or_else(Shell::from_env) {
-                Some(sh @ (Shell::Bash | Shell::Zsh | Shell::Fish)) => {
+                Some(sh) => {
                     for bin in ["code-sync", "csync"] {
-                        let target = completion_target(sh, bin);
+                        let target = completion_target(sh.clap(), bin);
                         if let Some(d) = target.parent() {
                             std::fs::create_dir_all(d)?;
                         }
-                        std::fs::write(&target, completion_script(sh, bin))
+                        std::fs::write(&target, completion_script(sh.clap(), bin))
                             .with_context(|| format!("write {}", target.display()))?;
                         jpush("completions", &target);
                         say!("completions: {}", target.display());
@@ -1572,8 +1632,8 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     }
                     say!("open a new shell to pick the completions up");
                 }
-                _ => say!(
-                    "completions: unknown shell; run `code-sync completions <bash|zsh|fish>` by hand"
+                None => say!(
+                    "completions: $SHELL is not bash, zsh or fish; `code-sync update --shell bash|zsh|fish`"
                 ),
             }
             Ok(ok)
@@ -2410,7 +2470,7 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
             at,
             &format!(
                 "            if [[ ${{prev}} == -w ]] ; then\n                {}\n                return 0\n            fi\n",
-                words(" -l -d -a -r")
+                words(" -l -d -a -n -r")
             ),
         );
         let short_flags: String = Cli::command()
@@ -2426,7 +2486,10 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
         );
         script = script.replacen(
             &opts(&format!("{f}__subcmd__workspace")),
-            &format!("{}-l -d -a -r ", opts(&format!("{f}__subcmd__workspace"))),
+            &format!(
+                "{}-l -d -a -n -r ",
+                opts(&format!("{f}__subcmd__workspace"))
+            ),
             1,
         );
         for sub in ["default", "rename"] {
@@ -2440,16 +2503,50 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
                 script.replace_range(start..end, &block);
             }
         }
+        // The flag forms (`-l`, `--log`, `-w -d`) reach the same case block as the word, so
+        // what follows them completes as that command.
+        let mut dispatch = String::new();
+        for (parent, sc) in flag_forms(&Cli::command(), &f) {
+            for form in sc.0 {
+                dispatch.push_str(&format!(
+                    "            {parent},{form})\n                cmd=\"{}\"\n                ;;\n",
+                    sc.1
+                ));
+            }
+        }
+        script = script.replacen(
+            &format!("            {f},add)\n"),
+            &format!("{dispatch}            {f},add)\n"),
+            1,
+        );
+        // Repo names, nicknames and groups of the selected workspace for the commands that take
+        // repos; `-w` / `-c` typed before the command are passed through.
+        let repos_fn = format!(
+            "_{f}_repos() {{\n    local i args=()\n    for ((i = 1; i < ${{#COMP_WORDS[@]}}; i++)); do\n        case \"${{COMP_WORDS[i]}}\" in\n            -w|--workspace|-c|--config) args+=(\"${{COMP_WORDS[i]}}\" \"${{COMP_WORDS[i+1]}}\") ;;\n        esac\n    done\n    {bin} \"${{args[@]}}\" list --names 2>/dev/null\n}}\n\n"
+        );
+        script.insert_str(0, &repos_fn);
+        for sub in ["list", "sync", "push", "status", "remove", "move", "set"] {
+            let label = format!("        {f}__subcmd__{sub})\n");
+            if let Some(start) = script.find(&label) {
+                let end = start + script[start..].find("\n            ;;\n").unwrap_or(0);
+                let block = script[start..end].replace(
+                    "compgen -W \"${opts}\" -- \"${cur}\"",
+                    &format!("compgen -W \"${{opts}} $(_{f}_repos)\" -- \"${{cur}}\""),
+                );
+                script.replace_range(start..end, &block);
+            }
+        }
     }
     if shell == clap_complete::Shell::Zsh {
         // `*::names` stops zsh from offering options once a name is typed
         // (`code-sync sync repo --<TAB>` shows nothing); `*:names` keeps them.
         script = script.replace("\n'*::", "\n'*:");
         let func = format!("_{bin}_workspaces");
+        let repos = format!("_{bin}_repos");
         script = script.replacen(
             &format!("\n_{bin}() {{"),
             &format!(
-                "\n{func}() {{\n    local -a w\n    w=(${{(f)\"{names}\"}})\n    _describe 'workspace' w\n}}\n\n_{bin}() {{"
+                "\n{func}() {{\n    local -a w\n    w=(${{(f)\"{names}\"}})\n    _describe 'workspace' w\n}}\n\n{repos}() {{\n    local -a r sel\n    [[ -n ${{opt_args[-w]}} ]] && sel=(-w ${{opt_args[-w]}})\n    [[ -n ${{opt_args[--workspace]}} ]] && sel=(-w ${{opt_args[--workspace]}})\n    [[ -n ${{opt_args[-c]}} ]] && sel=(-c ${{opt_args[-c]}})\n    [[ -n ${{opt_args[--config]}} ]] && sel=(-c ${{opt_args[--config]}})\n    r=(${{(f)\"$({bin} $sel list --names 2>/dev/null)\"}})\n    _describe 'repo' r\n}}\n\n_{bin}() {{"
             ),
             1,
         );
@@ -2461,8 +2558,12 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
                     || l.starts_with("'--into-workspace=[")
                     || l.starts_with("'::target")
                     || l.starts_with("':old");
+                // the repo positionals of list / sync / push / status / remove / move / set
+                let repo_value = l.starts_with("'*:names") || l.starts_with("'*:repos");
                 if ws_value {
                     l.replace(":_default'", &format!(":{func}'"))
+                } else if repo_value {
+                    l.replace(":_default'", &format!(":{repos}'"))
                 } else {
                     l.to_string()
                 }
@@ -2507,6 +2608,16 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
         script.push_str(&format!(
             "complete -c {bin} -n \"__fish_{f}_using_subcommand workspace; and __fish_seen_subcommand_from default activate switch rename\"{fish_names}\n"
         ));
+        script.push_str(&format!(
+            "function __fish_{f}_repos\n    set -l cmd (commandline -opc)\n    set -l args\n    for i in (seq (count $cmd))\n        switch $cmd[$i]\n            case -w --workspace -c --config\n                set -a args $cmd[$i] $cmd[(math $i + 1)]\n        end\n    end\n    {bin} $args list --names 2>/dev/null\nend\n"
+        ));
+        for sub in [
+            "list", "ls", "sync", "push", "status", "remove", "move", "set",
+        ] {
+            script.push_str(&format!(
+                "complete -c {bin} -n \"__fish_{f}_using_subcommand {sub}\" -f -a \"(__fish_{f}_repos)\"\n"
+            ));
+        }
         for sc in Cli::command().get_subcommands() {
             for a in sc.get_positionals() {
                 let vals: Vec<String> = a
@@ -2524,7 +2635,155 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
             }
         }
     }
+    // Global options a command cannot use are left out of its word list: `faq`, `completions`
+    // and `update` touch no workspace, and `--names` on `workspace list` is the completion
+    // helper itself. `--dry` is top-level only, so clap already keeps it off the commands.
+    for sub in ["faq", "completions", "update"] {
+        strip_options(
+            &mut script,
+            shell,
+            bin,
+            sub,
+            &["-c", "--config", "-w", "--workspace"],
+        );
+    }
+    strip_options(&mut script, shell, bin, "workspace list", &["--names"]);
+    strip_options(&mut script, shell, bin, "list", &["--names"]);
+    strip_options(&mut script, shell, bin, "ls", &["--names"]); // zsh and fish give the alias its own section
     script
+}
+
+/// `(parent case label, (flag forms, child case label))` for every command with a short or long
+/// flag form, top level and under `workspace`, in the bash script's naming.
+fn flag_forms(cmd: &clap::Command, f: &str) -> Vec<(String, (Vec<String>, String))> {
+    fn forms(sc: &clap::Command) -> Vec<String> {
+        let mut v = vec![];
+        if let Some(c) = sc.get_short_flag() {
+            v.push(format!("-{c}"));
+        }
+        for a in sc.get_visible_short_flag_aliases() {
+            v.push(format!("-{a}"));
+        }
+        if let Some(l) = sc.get_long_flag() {
+            v.push(format!("--{l}"));
+        }
+        v
+    }
+    let mut out = vec![];
+    for sc in cmd.get_subcommands() {
+        let child = format!("{f}__subcmd__{}", sc.get_name());
+        let fs = forms(sc);
+        if !fs.is_empty() {
+            out.push((f.to_string(), (fs, child.clone())));
+        }
+        for nested in sc.get_subcommands() {
+            let fs = forms(nested);
+            if !fs.is_empty() {
+                out.push((
+                    child.clone(),
+                    (fs, format!("{child}__subcmd__{}", nested.get_name())),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Remove `opts` from the completion of `sub` (a command, or `workspace list`) in a generated
+/// script: the bash word list, the zsh `_arguments` lines, the fish `complete` lines.
+fn strip_options(
+    script: &mut String,
+    shell: clap_complete::Shell,
+    bin: &str,
+    sub: &str,
+    opts: &[&str],
+) {
+    let longs: Vec<&str> = opts
+        .iter()
+        .copied()
+        .filter(|o| o.starts_with("--"))
+        .collect();
+    match shell {
+        clap_complete::Shell::Bash => {
+            let label = format!(
+                "        {}__subcmd__{})\n",
+                bin.replace('-', "__"),
+                sub.replace(' ', "__subcmd__")
+            );
+            let Some(start) = script.find(&label) else {
+                return;
+            };
+            let Some(len) = script[start..].find("\n            ;;\n") else {
+                return;
+            };
+            let block = script[start..start + len]
+                .lines()
+                .map(|l| match l.trim_start().strip_prefix("opts=\"") {
+                    Some(rest) => {
+                        let kept: Vec<&str> = rest
+                            .trim_end_matches('"')
+                            .split(' ')
+                            .filter(|w| !opts.contains(w))
+                            .collect();
+                        format!("            opts=\"{}\"", kept.join(" "))
+                    }
+                    None => l.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            script.replace_range(start..start + len, &block);
+        }
+        clap_complete::Shell::Zsh => {
+            // every `(name)` section of that command, up to its `&& ret=0`
+            // nested sections are indented, so anchor on the `_arguments` line after the label
+            let name = sub.rsplit(' ').next().unwrap_or(sub);
+            let head = format!("({name})\n_arguments");
+            let mut from = 0;
+            while let Some(i) = script[from..].find(&head) {
+                let start = from + i + name.len() + 3;
+                let Some(len) = script[start..].find("&& ret=0") else {
+                    break;
+                };
+                let block = script[start..start + len]
+                    .lines()
+                    .filter(|l| {
+                        !opts.iter().any(|o| {
+                            let o = o.trim_start_matches('*');
+                            l.starts_with(&format!("'{o}["))
+                                || l.starts_with(&format!("'{o}+["))
+                                || l.starts_with(&format!("'{o}=["))
+                                || l.starts_with(&format!("'*{o}["))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n";
+                script.replace_range(start..start + len, &block);
+                from = start;
+            }
+        }
+        _ => {
+            let f = bin.replace('-', "_");
+            let cond = match sub.split_once(' ') {
+                Some((cmd, nested)) => format!(
+                    "__fish_{f}_using_subcommand {cmd}; and __fish_seen_subcommand_from {nested}\""
+                ),
+                None => format!("__fish_{f}_using_subcommand {sub}\""),
+            };
+            *script = script
+                .lines()
+                .filter(|l| {
+                    !(l.contains(&cond)
+                        && longs.iter().any(|o| {
+                            l.contains(&format!(" -l {} ", &o[2..]))
+                                || l.ends_with(&format!(" -l {}", &o[2..]))
+                        }))
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n";
+        }
+    }
 }
 
 /// Where `update` puts the completion script: the standard per-user directory of each shell.
