@@ -4,7 +4,7 @@
 # dash is typed, so option expectations end the line with `--`.
 # The first word picks the binary: code-sync or csync (same program, own scripts).
 # Blank lines and # are skipped.
-all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update +remove +move +list +set +faq +config
+all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update +remove +move +list +set +faq +config +log
 all  | code-sync sy| +sync -status
 all  | code-sync st| +status -sync
 all  | code-sync --| +--config +--workspace +--verbose +--quiet +--json +--dry
@@ -32,7 +32,7 @@ all  | code-sync sync a b --| +--fetch-only
 all  | code-sync --dry | +sync +push +add +remove +refresh
 all  | code-sync sync --| ---dry-run
 all  | code-sync push --| +--all +--no-fetch +--yes
-all  | code-sync status --| +--fetch +--uncommitted +--behind
+all  | code-sync status --| +--fetch +--uncommitted +--behind +--full
 all  | code-sync refresh --| +--yes
 bash | code-sync history -| +-n
 all  | code-sync select --| +--help
@@ -45,6 +45,8 @@ all  | code-sync workspace activate --| +--clear
 all  | code-sync workspace default --| +--clear
 all  | code-sync workspace list --| +--help
 all  | code-sync workspace --| +--help
+all  | code-sync log --| +--path +--set
+bash | code-sync log -| +-n
 # flag forms of the commands (bash word lists only) and workspace names / ids from the binary (lab = l1, registered in the Dockerfile)
 bash | code-sync -| +-s +-l +-f +-w
 bash | code-sync -w -| +-l +-d +-a +-r

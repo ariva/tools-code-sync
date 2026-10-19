@@ -83,7 +83,14 @@ pub enum State {
     #[default]
     New,
     UpToDate,
-    NeedsUpdate,
+    /// Level with upstream apart from local commits not pushed yet.
+    Ahead,
+    /// Upstream moved, the branch was left alone (fetch mode, dirty + fetch, or `refresh`
+    /// saw a newer `pushed_at`). Files from before 2026-10 say `needs-update`.
+    #[serde(alias = "needs-update")]
+    Behind,
+    /// Legacy: the working tree used to be a state. Mapped to `up-to-date` + `dirty = true`
+    /// when a file is loaded; never written again.
     Dirty,
     Diverged,
     Missing,
@@ -96,7 +103,8 @@ impl State {
         match self {
             State::New => "new",
             State::UpToDate => "up-to-date",
-            State::NeedsUpdate => "needs-update",
+            State::Ahead => "ahead",
+            State::Behind => "behind",
             State::Dirty => "dirty",
             State::Diverged => "diverged",
             State::Missing => "missing",
@@ -142,6 +150,11 @@ pub struct Opts {
     pub clone: Option<CloneOpts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<Filters>,
+    /// Event log file: unset = `<workspace file>.log` next to the workspace file, `""` = off,
+    /// a relative path counts from the workspace file's folder. Read from the workspace file
+    /// only (the library logs without the global settings at hand).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
 }
 
 impl Opts {
@@ -156,6 +169,7 @@ impl Opts {
             on_dirty: self.on_dirty.or(base.on_dirty),
             clone: self.clone.or(base.clone),
             filters: self.filters.or(base.filters),
+            log: self.log.or_else(|| base.log.clone()),
         }
     }
     pub fn builtin() -> Opts {
@@ -168,6 +182,7 @@ impl Opts {
             on_dirty: Some(OnDirty::Fetch),
             clone: Some(CloneOpts::default()),
             filters: Some(Filters::default()),
+            log: None,
         }
     }
     // Getters for a fully merged Opts (every field Some after `.over(&builtin())`).
@@ -278,6 +293,10 @@ pub struct Repo {
     pub update_hash: Option<String>,
     #[serde(default)]
     pub state: State,
+    /// Working tree at the last sync: uncommitted changes (staged, unstaged or untracked).
+    /// The other axis of `state`, which is the relation to upstream.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dirty: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Description::is_empty")]
@@ -310,6 +329,7 @@ impl Repo {
             updated_at: None,
             update_hash: None,
             state: State::New,
+            dirty: false,
             error: None,
             description: Description::default(),
         }
@@ -413,7 +433,7 @@ impl Order {
 /// Column order shared by `list` and the dashboard: change it here and both follow. `list`
 /// prints every column it can fill from the file (`TUI_ONLY` ones need `git status`); the
 /// dashboard shows all but `OPT_IN` until `C` changes it.
-pub const COLUMNS: [&str; 13] = [
+pub const COLUMNS: [&str; 14] = [
     "group",
     "name",
     "nickname",
@@ -423,6 +443,7 @@ pub const COLUMNS: [&str; 13] = [
     "hash",
     "dirty",
     "state",
+    "tree",
     "synced",
     "path",
     "url",
@@ -444,6 +465,12 @@ pub fn cell(r: &Repo, c: &str) -> String {
     let dash = |s: &Option<String>| s.clone().unwrap_or("-".into());
     match c {
         "state" => r.state.name().into(),
+        // the tree as of the last sync; nothing known before the first one
+        "tree" => match (r.updated_at.is_some(), r.dirty) {
+            (false, _) => "-".into(),
+            (true, true) => "dirty".into(),
+            (true, false) => "clean".into(),
+        },
         "synced" => dash(&r.updated_at),
         "group" => dash(&r.group),
         "name" => r.name.clone(),
@@ -514,10 +541,16 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn load(file: &Path) -> Result<Workspace> {
-        Ok(Workspace {
+        let mut ws = Workspace {
             file: file.to_path_buf(),
             data: load(file)?,
-        })
+        };
+        // files from before the two-axis state: `dirty` was a state, now it is the tree flag
+        for r in ws.repos_mut().filter(|r| r.state == State::Dirty) {
+            r.state = State::UpToDate;
+            r.dirty = true;
+        }
+        Ok(ws)
     }
     pub fn create(dir: &Path, format: Format) -> Workspace {
         Self::create_at(&dir.join(format!("{WS_BASENAME}.{}", format.ext())), dir)
@@ -554,6 +587,23 @@ impl Workspace {
     /// `code-sync.history.json` next to a local file, `<name>.history.json` for a global one.
     pub fn history_file(&self) -> PathBuf {
         self.file.with_extension("history.json")
+    }
+    /// The event log: `<file stem>.log` next to the workspace file unless the file's `log`
+    /// key says otherwise (`""` turns it off, a relative path counts from the file's folder).
+    pub fn log_file(&self) -> Option<PathBuf> {
+        match self.data.opts.log.as_deref() {
+            None => Some(self.file.with_extension("log")),
+            Some("") => None,
+            Some(p) => Some(
+                self.file
+                    .parent()
+                    .map(|d| d.join(p))
+                    .unwrap_or_else(|| PathBuf::from(p)),
+            ),
+        }
+    }
+    pub fn log(&self, kind: &str, msg: &str) {
+        crate::log::event(self.log_file().as_deref(), kind, msg);
     }
     /// Effective options: workspace over global over built-in.
     pub fn opts(&self, global: &Global) -> Opts {

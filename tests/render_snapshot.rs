@@ -27,7 +27,7 @@ fn print_dashboard() {
         "https://github.com/ariva/tools-code-sync",
         "ariva/tools-code-sync",
     );
-    r2.state = State::NeedsUpdate;
+    r2.state = State::Behind;
     r2.sync = false;
     g.repos.push(r2);
     ws.save().unwrap();

@@ -77,7 +77,7 @@ fn missing_clones_then_ff_then_dirty_fetch_keeps_branch() {
     let newer = commit(&up, "c.txt", "three");
     git(&up, &["push", "-q"]);
     let (ws, _, _) = run_all(ws, SyncMode::Fetch, OnDirty::Fetch);
-    assert_eq!(repo(&ws).state, State::NeedsUpdate);
+    assert_eq!(repo(&ws).state, State::Behind);
     assert_eq!(
         repo(&ws).update_hash.as_deref(),
         Some(new.as_str()),
@@ -97,7 +97,7 @@ fn missing_clones_then_ff_then_dirty_fetch_keeps_branch() {
     assert!(p[0].dirty);
     let (ws, _, _) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
     assert_eq!(repo(&ws).on_dirty, Some(OnDirty::Fetch));
-    assert_eq!(repo(&ws).state, State::NeedsUpdate);
+    assert_eq!(repo(&ws).state, State::Behind);
     assert_eq!(repo(&ws).update_hash.as_deref(), Some(new.as_str()));
     assert_eq!(
         std::fs::read_to_string(dir.join("a.txt")).unwrap(),
@@ -122,9 +122,35 @@ fn missing_clones_then_ff_then_dirty_fetch_keeps_branch() {
     ws.find_repo_mut("repo").unwrap().on_dirty = Some(OnDirty::Skip);
     let before = repo(&ws).updated_at.clone();
     let (ws, _, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
-    assert_eq!(repo(&ws).state, State::Dirty);
+    assert_eq!(
+        repo(&ws).state,
+        State::UpToDate,
+        "relation untouched by a skip"
+    );
+    assert!(repo(&ws).dirty, "the tree is the other axis");
     assert_eq!(repo(&ws).updated_at, before);
     assert_eq!(run.skipped, 1);
+
+    // 7. committed locally, not pushed: `ahead` in both modes, the branch untouched
+    let mut ws = ws;
+    ws.find_repo_mut("repo").unwrap().on_dirty = None;
+    let local = commit(&dir, "a.txt", "local edit");
+    let (ws, events, run) = run_all(ws, SyncMode::Pull, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::Ahead);
+    assert_eq!(repo(&ws).update_hash.as_deref(), Some(local.as_str()));
+    assert_eq!(run.updated, 1, "the stored hash moved (the local commit)");
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SyncEvent::Done { msg, .. } if msg.contains("1 commits to push"))),
+        "{events:?}"
+    );
+    let (ws, _, _) = run_all(ws, SyncMode::Fetch, OnDirty::Fetch);
+    assert_eq!(repo(&ws).state, State::Ahead);
+    assert_eq!(
+        live_state(State::UpToDate, code_sync::git::status(&dir).ok().as_ref()),
+        State::Ahead
+    );
 
     // 7. diverged: local commit vs remote commit, ff refused
     git(&dir, &["stash", "-q"]);
@@ -260,7 +286,7 @@ fn move_renames_folder_and_updates_path() {
     std::fs::write(root.join("repo/dirty.txt"), "keep me").unwrap();
 
     let sel: Vec<&Repo> = ws.repos().collect();
-    let p = move_plan(&ws, &root, &sel, Some("adobe/"), None);
+    let p = move_plan(&ws, None, &sel, Some("adobe/"), None);
     assert_eq!(
         (p[0].to.as_str(), p[1].to.as_str()),
         ("adobe/repo", "adobe/later")
@@ -278,15 +304,15 @@ fn move_renames_folder_and_updates_path() {
 
     // exact target, and the skips
     let sel: Vec<&Repo> = back.repos().collect();
-    let p = move_plan(&back, &root, &sel[..1], None, Some("exact/here"));
+    let p = move_plan(&back, None, &sel[..1], None, Some("exact/here"));
     assert_eq!(p[0].to, "exact/here");
     std::fs::create_dir_all(root.join("taken/repo")).unwrap();
-    let p = move_plan(&back, &root, &sel, Some("taken"), None);
+    let p = move_plan(&back, None, &sel, Some("taken"), None);
     assert_eq!(p[0].skip.as_deref(), Some("target exists: taken/repo"));
-    let p = move_plan(&back, &root, &sel, Some("adobe"), None);
+    let p = move_plan(&back, None, &sel, Some("adobe"), None);
     assert_eq!(p[0].skip.as_deref(), Some("already at adobe/repo"));
     // outside the root: stored absolute
-    let p = move_plan(&back, &root, &sel[..1], Some("../elsewhere"), None);
+    let p = move_plan(&back, None, &sel[..1], Some("../elsewhere"), None);
     assert_eq!(p[0].to, tmp.path().join("elsewhere/repo").to_string_lossy());
 }
 
@@ -304,7 +330,7 @@ fn move_into_another_workspace_carries_the_entry() {
     other.save().unwrap();
 
     let sel: Vec<&Repo> = ws.repos().collect();
-    let p = move_plan(&ws, &other_root, &sel, Some("tools"), None);
+    let p = move_plan(&ws, Some(&other), &sel, Some("tools"), None);
     assert_eq!(
         (p[0].to.as_str(), p[0].skip.as_deref()),
         ("tools/repo", None)
@@ -326,30 +352,51 @@ fn move_into_another_workspace_carries_the_entry() {
 
     // a clone that already sits under the other root, recorded by its absolute path: the
     // target is the folder itself, so the entry moves and nothing is renamed or skipped
-    // (the CLI prints `(folder stays, entry moves)` on that plan line)
+    // (the CLI prints `folder: stays, entry moves` on that plan)
     let mut src = Workspace::load(&ws.file).unwrap();
-    let there = other_root.join("tools/repo");
+    let there = other_root.join("extra/repo");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "-q",
+            bare.to_str().unwrap(),
+            there.to_str().unwrap(),
+        ],
+    );
     src.group_mut("local", Kind::Dir).repos.push(Repo::new(
         "repo",
         &bare.to_string_lossy(),
         &there.to_string_lossy(),
     ));
     let sel: Vec<&Repo> = src.repos().collect();
-    let p = move_plan(&src, &other_root, &sel, Some("tools"), None);
+    let p = move_plan(&src, Some(&other), &sel, Some("extra"), None);
     assert_eq!(
         (p[0].to.as_str(), p[0].skip.as_deref()),
-        ("tools/repo", None),
+        ("extra/repo", None),
         "{p:?}"
     );
-    let mut dst = Workspace::load(&other.file).unwrap();
-    assert_eq!(move_repos(&mut src, Some(&mut dst), &p).unwrap(), 1);
+    assert_eq!(move_repos(&mut src, Some(&mut other), &p).unwrap(), 1);
     assert!(there.join(".git").exists(), "folder untouched");
     assert_eq!(Workspace::load(&src.file).unwrap().repo_count(), 0);
+    // the destination already tracks that path: skipped, so no duplicate entry
+    src.group_mut("local", Kind::Dir).repos.push(Repo::new(
+        "repo",
+        &bare.to_string_lossy(),
+        &other_root.join("tools/repo").to_string_lossy(),
+    ));
+    let sel: Vec<&Repo> = src.repos().collect();
+    let p = move_plan(&src, Some(&other), &sel, Some("tools"), None);
+    assert_eq!(
+        p[0].skip.as_deref(),
+        Some("target exists: tools/repo (an entry of workspace other)"),
+        "{p:?}"
+    );
     // in one workspace the same path is a no-op, reported as such
     let p = move_plan(
-        &dst,
-        &other_root,
-        &dst.repos().collect::<Vec<_>>(),
+        &other,
+        None,
+        &other.repos().collect::<Vec<_>>(),
         Some("tools"),
         None,
     );

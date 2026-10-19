@@ -13,7 +13,8 @@ use crate::config::{self, State};
 pub fn state_color(s: State) -> Color {
     match s {
         State::UpToDate => Color::Green,
-        State::NeedsUpdate | State::New => Color::Cyan,
+        State::Ahead => Color::Magenta,
+        State::Behind | State::New => Color::Cyan,
         State::Dirty | State::Missing => Color::Yellow,
         State::Diverged | State::Error | State::Gone => Color::Red,
     }
@@ -93,7 +94,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             "group" => Constraint::Length(wg as u16),
             "nickname" => Constraint::Length(wk as u16),
             "state" | "branch" => Constraint::Length(12),
-            "+/-" | "dirty" => Constraint::Length(5),
+            "+/-" | "dirty" | "tree" => Constraint::Length(5),
             "changes" => Constraint::Length(10),
             "synced" => Constraint::Length(16),
             _ => Constraint::Length(8),

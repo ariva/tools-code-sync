@@ -179,6 +179,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
         "completions",
         "faq",
         "config",
+        "log",
         "list",
         "ls",
         "--all-workspaces",
@@ -317,9 +318,10 @@ fn ls_lists_the_file_without_git() {
         "{out}"
     );
     assert!(lines[2].starts_with("root      "), "{out}");
-    assert!(lines[4].starts_with("no.  group name"), "{out}");
+    assert!(lines[4].starts_with("no.  sync group name"), "{out}");
+    assert!(lines[5].starts_with("1    yes  "), "sync column: {out}");
     assert!(
-        lines[5].starts_with("1    -     ") && lines[5].contains(" up-to-date "),
+        lines[5].starts_with("1    yes  -     ") && lines[5].contains(" up-to-date "),
         "{out}"
     );
     assert!(lines[6].contains(" two"), "{out}");
@@ -330,7 +332,7 @@ fn ls_lists_the_file_without_git() {
     let names = |out: String| -> Vec<String> {
         out.lines()
             .skip(5)
-            .map(|l| l.split_whitespace().nth(2).unwrap().to_string())
+            .map(|l| l.split_whitespace().nth(3).unwrap().to_string()) // no. sync group name
             .collect()
     };
     assert_eq!(names(csync(&home, &ws, &["list"])), ["one", "two"]);
@@ -387,10 +389,10 @@ fn ls_lists_the_file_without_git() {
     csync(&home, &other, &["add", "three", "-y"]);
     let out = csync(&home, &ws, &["list", "--all"]);
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("no.  workspace "), "{out}");
+    assert!(lines[0].starts_with("no.  sync workspace "), "{out}");
     assert_eq!(lines.len(), 1 + 2 + 1, "{out}");
     assert!(
-        lines[1].starts_with("1    ws ") && lines[3].starts_with("3    other "),
+        lines[1].starts_with("1    yes  ws ") && lines[3].starts_with("3    yes  other "),
         "{out}"
     );
     assert_eq!(out, csync(&home, &ws, &["-l", "--all-workspaces"]));
@@ -399,7 +401,11 @@ fn ls_lists_the_file_without_git() {
         csync(&home, &ws, args)
             .lines()
             .skip(1)
-            .map(|l| l.split_whitespace().take(4).collect::<Vec<_>>().join(" "))
+            .map(|l| {
+                // no. workspace group name (the sync column in between left out)
+                let t: Vec<&str> = l.split_whitespace().collect();
+                format!("{} {} {} {}", t[0], t[2], t[3], t[4])
+            })
             .collect()
     };
     assert_eq!(
@@ -457,6 +463,60 @@ fn ls_lists_the_file_without_git() {
     assert!(out.contains("1 repos moved"), "{out}");
     assert!(other.join("one/.git").is_dir() && !ws.join("one").exists());
     assert_eq!(names(csync(&home, &other, &["ls", "one"])), ["one"]);
+    // the event log: next to each workspace file, both sides of the move wrote a line
+    let log_ws = home.join(".config/code-sync/workspaces/ws.log");
+    let log_other = home.join(".config/code-sync/workspaces/other.log");
+    let text_ws = std::fs::read_to_string(&log_ws).unwrap();
+    let text_other = std::fs::read_to_string(&log_other).unwrap();
+    assert!(
+        text_ws.contains(" init      workspace created, root ")
+            && text_ws.contains(" add       2 new: one, two (one two)")
+            && text_ws.contains(" move-out  one one -> workspace other (one)"),
+        "{text_ws}"
+    );
+    assert!(
+        text_other.contains(" move-in   one one <- workspace ws (one)"),
+        "{text_other}"
+    );
+    assert!(
+        text_ws
+            .lines()
+            .all(|l| l.len() > 21 && l.as_bytes()[19] == b'Z' && l.as_bytes()[20] == b' '),
+        "timestamp first: {text_ws}"
+    );
+    let shown = csync(&home, &ws, &["log"]);
+    assert!(
+        shown.starts_with(&format!("log {}\n", log_ws.display()))
+            && shown.trim_end().ends_with("-> workspace other (one)"),
+        "{shown}"
+    );
+    assert_eq!(csync(&home, &ws, &["--log", "-n", "1"]).lines().count(), 2);
+    assert_eq!(
+        csync(&home, &ws, &["log", "--path"]).trim(),
+        log_ws.display().to_string()
+    );
+    // --set: a relative path counts from the workspace file's folder; "" turns it off
+    assert!(csync(&home, &ws, &["log", "--set", "logs/ws.txt"]).contains("logs/ws.txt"));
+    csync(&home, &ws, &["set", "two", "--group", "lab"]);
+    let custom = home.join(".config/code-sync/workspaces/logs/ws.txt");
+    let text = std::fs::read_to_string(&custom).unwrap();
+    assert!(
+        text.contains(" workspace log file ")
+            && text.contains(" set       two group \"\" -> \"lab\""),
+        "{text}"
+    );
+    assert!(csync(&home, &ws, &["log", "--set", ""]).starts_with("log off"));
+    assert!(csync(&home, &ws, &["log"]).starts_with("log off"));
+    assert!(csync(&home, &ws, &["log", "--set", "default"]).contains("ws.log"));
+    let (v, _) = {
+        let out = run(&home, &ws, &["--json", "config"]);
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        (v, ())
+    };
+    assert!(
+        v["data"]["log"].as_str().unwrap().ends_with("ws.log"),
+        "{v}"
+    );
     assert!(
         !run(&home, &other, &["move", "nowhere", "--into", "."])
             .status
@@ -545,6 +605,48 @@ fn json_envelope_on_every_command() {
         v["data"].as_array().unwrap().len() == 2 && v["data"][0]["git"]["branch"] == "main",
         "{v}"
     );
+    // `status` classifies from the fresh git status; `list` keeps the stored snapshot
+    std::fs::write(ws.join("one/scratch.txt"), "x").unwrap();
+    let (v, _) = doc(&["--json", "status"]);
+    assert!(
+        v["data"][0]["state"] == "up-to-date"
+            && v["data"][0]["dirty"] == true
+            && v["data"][0]["stored_dirty"] == false,
+        "{v}"
+    );
+    let (v, _) = doc(&["--json", "ls", "one"]);
+    assert_eq!(v["data"]["repos"][0]["state"], "up-to-date", "{v}");
+    let text = csync(&home, &ws, &["status", "one"]);
+    assert!(
+        text.lines().next().unwrap().starts_with("sync name")
+            && text.lines().next().unwrap().contains(" commits +/- files ")
+            && text.contains(" main             up-to-date   dirty       0/0   ?1 ")
+            && text.trim_end().ends_with(
+                "files: +staged ~unstaged ?untracked; commits +/-: ahead/behind upstream"
+            ),
+        "branch, state, tree, counts, legend: {text}"
+    );
+    assert!(
+        !csync(&home, &ws, &["status", "two"]).contains("files:"),
+        "no legend when every tree is clean"
+    );
+    assert!(
+        !text.lines().next().unwrap().contains("description")
+            && csync(&home, &ws, &["status", "--full"])
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(" description"),
+        "description only with --full"
+    );
+    assert!(
+        csync(&home, &ws, &["ls", "one"]).contains(" up-to-date   clean "),
+        "stored tree in list"
+    );
+    std::fs::remove_file(ws.join("one/scratch.txt")).unwrap();
+    commit(&ws.join("one"), "local.txt", "x");
+    let (v, _) = doc(&["--json", "status"]);
+    assert_eq!(v["data"][0]["state"], "ahead", "{v}");
     let (v, _) = doc(&["--json", "--dry", "move", "one", "--into", "sub"]);
     assert_eq!(v["data"]["plan"][0]["to"], "sub/one", "{v}");
     let (v, _) = doc(&["--json", "remove", "two", "-y"]);
@@ -781,13 +883,24 @@ fn workspace_rename_moves_file_history_and_registry() {
     let (_tmp, home, ws, _up) = setup();
     csync(&home, &ws, &["init"]);
     csync(&home, &ws, &["add", "one", "-y"]);
-    csync(&home, &ws, &["sync"]); // writes ws.history.json
+    csync(&home, &ws, &["sync"]); // writes ws.history.json, logs the run
+    assert!(
+        std::fs::read_to_string(home.join(".config/code-sync/workspaces/ws.log"))
+            .unwrap()
+            .contains(" sync      1 repos: 0 updated, 0 cloned, 0 failed, 0 skipped ("),
+        "sync summary in the event log"
+    );
     let dir = home.join(".config/code-sync/workspaces");
     assert!(dir.join("ws.history.json").is_file());
     let out = csync(&home, &ws, &["workspace", "rename", "ws", "lab"]);
     assert!(out.starts_with("workspace ws -> lab"), "{out}");
     assert!(dir.join("lab.toml").is_file() && !dir.join("ws.toml").exists());
     assert!(dir.join("lab.history.json").is_file());
+    let log = std::fs::read_to_string(dir.join("lab.log")).unwrap();
+    assert!(
+        !dir.join("ws.log").exists() && log.contains(" workspace renamed ws -> lab"),
+        "the log follows the rename: {log}"
+    );
     let list = csync(&home, &ws, &["workspace", "list"]);
     assert!(list.starts_with("*> l1   lab"), "default follows: {list}");
     assert!(csync(&home, &ws, &["-w", "l1", "list"]).contains("workspace lab"));

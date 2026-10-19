@@ -100,7 +100,7 @@ pub const SETTINGS: [&str; 6] = [
 
 /// Every dashboard column, in the shared `config::COLUMNS` order (the `C` popup lists them so
 /// when nothing is saved).
-pub const COLUMNS: [&str; 13] = config::COLUMNS;
+pub const COLUMNS: [&str; 14] = config::COLUMNS;
 /// `?` popup text. Keep it in step with the README's dashboard table.
 pub const HELP: &str = "\
 dashboard
@@ -393,8 +393,7 @@ impl App {
                 let Some(r) = ws.repos().find(|r| r.path == path).cloned() else {
                     return;
                 };
-                let root = ws.root();
-                let plan = sync::move_plan(&ws, &root, &[&r], None, Some(&v));
+                let plan = sync::move_plan(&ws, None, &[&r], None, Some(&v));
                 let msg = match plan.first().and_then(|p| p.skip.clone()) {
                     Some(why) => why,
                     None => match sync::move_repos(&mut ws, None, &plan) {

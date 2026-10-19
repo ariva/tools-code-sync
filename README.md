@@ -74,7 +74,7 @@ code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-c N] [--refresh]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
-code-sync status [NAME...] [--fetch] [--uncommitted] [--behind]
+code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
 code-sync workspace [list | default [PATH|NAME|ID] | default --clear | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
@@ -83,6 +83,7 @@ code-sync update [--shell bash|zsh|fish]      after install: files to current sc
 code-sync completions bash|zsh|fish           completion script to stdout
 code-sync faq [WORDS...]                      common questions and the command that answers each (docs/FAQ.md)
 code-sync config                              where the files are: settings, workspaces dir, current and default workspace (also bare -C)
+code-sync log [-n N] [--path] [--set PATH]    the workspace's event log: what changed and when (also --log)
 ```
 
 Short forms: `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
@@ -100,9 +101,15 @@ flag forms (`-<TAB>`, `-w -<TAB>`). An alias (`alias gss=code-sync`) needs
 one line after sourcing the script: `complete -F _code__sync gss`. Run
 `code-sync update` after an upgrade so the installed scripts match.
 
+On a terminal every command a person reads opens with the version line,
+`code-sync 1.0.0 (built 2026-10-19, commit 8f270a3)`, then a blank line.
+Output that is piped or redirected, `--json`, `-q`, `completions`, `log
+--path` and the dashboard do without it, so scripts see data only.
+`--version` prints the same line, `-h` starts with it.
+
 Global flags on every command: `-C/--config FILE` (use this workspace file; bare `-C` prints where the files are),
-`-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo git
-commands), `-q`, `--json`, `--dry`.
+`-w/--workspace PATH|NAME|ID` (a registered workspace; bare `-w` is the `workspace` command), `-v` (echo every git
+command with its folder, `+ git -C DIR ...`; `-vv` adds each outcome), `-q`, `--json`, `--dry`.
 
 Every registered workspace has a short id: the first letter of its name
 and a number, in registration order (`repos` = `r1`, `storytold` = `s1`,
@@ -134,7 +141,7 @@ clap id; `workspace` is the resolved file or null. `data` per command:
 `sync` / `push` {plan, repos, summary}, `move` / `remove` {plan, moved |
 removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
 rows, `list` {workspace, config, root, repos} or an array, `workspace list`
-rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `config` {config_dir, settings, workspaces_dir, workspace, history, default, xdg_config_home}, `history` runs, `update` {settings,
+rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `config` {config_dir, settings, workspaces_dir, workspace, history, log, default, xdg_config_home}, `log` {file, entries}, `history` runs, `update` {settings,
 workspaces, completions}, `completions` {shell, binary, script}, `faq` rows
 {number, section, question, answer, more}. A failed
 command keeps the envelope, adds `error` and exits non-zero. The dashboard
@@ -180,7 +187,7 @@ dashboard with its dry-run setting on. Other commands ignore it.
   Paths are relative to the workspace root unless absolute. The folder is
   renamed in place (uncommitted changes travel with it, same filesystem
   only), the entry's `path` is updated, sync flag / `on_dirty` / hash stay.
-  Skipped: already there, target exists (on disk or as another entry's path). Not cloned yet: entry only. Asks
+  Skipped: already there, target exists (on disk, or as the path of another entry, in the destination workspace too). Not cloned yet: entry only. Asks
   unless `-y`; `--dry` shows `move NAME OLD -> NEW` (across workspaces three lines: `move NAME`, `workspace: WS:OLD -> WS:NEW`, `folder: ...`). Exit code 1 when
   anything was skipped. A name that is not in this workspace but in one
   other registered workspace is moved from there into this one (`cd
@@ -240,8 +247,8 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `sync adobe`). The dashboard's `/` search also matches nicknames and
   groups.
 - `list` (`ls`): workspace name, config file and root, then the repos as a
-  table (`no.`, group, name, nickname, state, last synced, path, url;
-  `--full` adds the description) sorted by group then name, ungrouped rows
+  table (`no.`, sync yes/no, group, name, nickname, state, tree, last
+  synced, path, url; `--full` adds the description) sorted by group then name, ungrouped rows
   last (`--order group|name|nickname|state|synced|path|url|file`, `file` =
   the order in the workspace file; `--desc` reverses, `--asc` is the
   default; `no.` counts after sorting); no git, no network. `--all` (alias
@@ -252,7 +259,16 @@ dashboard with its dry-run setting on. Other commands ignore it.
   name or id, ignoring case (`list to` finds `tools-code-sync`, `list --all
   story`). No match prints one line, not an error. `--json` gives one
   object, or with `--all` an array with one block per workspace.
-- `status`: no network unless `--fetch`. `--json` prints rows for scripts.
+- `status`: no network unless `--fetch`. Columns: sync flag, name, branch,
+  `state` (relation to upstream as git sees it now: up-to-date, ahead,
+  behind, diverged; `missing` when the folder is gone, `gone` kept from
+  `refresh`), `tree` (clean / dirty now), `commits +/-` (ahead/behind
+  upstream: `2/0` = two to push, none to pull), `files` (`+staged
+  ~unstaged ?untracked`, or `clean`; a legend line follows the table when
+  any repo has some), last sync, hash; `--full` adds the description. `list` shows the
+  state and tree stored at the last sync, add or refresh. `--json` prints
+  rows for scripts: `state` and `dirty` live, `stored_state` and
+  `stored_dirty` from the file.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
   nothing is deleted. Names on a group's `removed` list are skipped and
@@ -266,7 +282,7 @@ same order as `list` (grouped repos first, by group then name; ungrouped
 after). Columns come in the same order as `list` (one shared list in
 `config::COLUMNS`): sync flag, group, name, nickname, then the git-only
 branch, ahead/behind, local changes (`+staged ~unstaged ?untracked`),
-commit, `on_dirty`, then state and last synced. `path`, `url` and
+commit, `on_dirty`, then state, tree and last synced. `path`, `url` and
 `description` are off until you turn them on with `C`.
 
 | key | action |
@@ -337,7 +353,10 @@ nearest `code-sync.toml` / `code-sync.json` (`init --local`), else uses the
 default workspace. `root` is where the repo paths start: `"."` for a local
 file, the folder's absolute path for a global one. Top-level `auth`,
 `structure`, `concurrency`, `sync_mode`, `on_dirty`, `clone`, `filters`
-override the global defaults for this workspace. A `[tui]` table
+override the global defaults for this workspace. `log = "PATH"` moves the
+event log (relative to the file's folder, or absolute; `""` turns it off;
+unset: `<name>.log` next to the file). This key is read from the workspace
+file only, not from the global defaults. A `[tui]` table
 (`order = "name"`, `columns = ["name", "state", ...]`) appears once the
 dashboard's `C` popup was used. Same keys in JSON:
 
@@ -389,16 +408,39 @@ set by hand (`refresh` keeps it). Optional fields (`error`, undecided `on_dirty`
 `description`) are omitted, so the TOML form has the same keys.
 
 `code-sync.history.json` next to the workspace file keeps the last 50 runs.
+
+### Event log: `<name>.log` next to the workspace file
+
+Every change is one line, UTC time first, then the kind and what happened:
+`init`, `add` (new repos and the targets given), `move` (or `move-out` /
+`move-in`, one line in each workspace), `remove` (folder deleted or kept),
+`set` (field, old and new value), `sync` and `push` (counts and duration),
+`refresh` (new and gone), `workspace` (made the default, renamed, log file
+changed). The dashboard's moves, removes, syncs and pushes land there too;
+its sync-flag toggles and column settings do not. `code-sync log` shows the
+path and the last 20 lines (`-n 50`, `-n 0` for all), `log --path` the path
+alone, `log --set PATH` stores another file in the workspace file (`""`
+off, `default` back). `code-sync -C` lists the file; `workspace rename`
+moves it. Append-only, no rotation: a year of daily use is a few hundred KB.
+A local workspace writes `code-sync.log` into the folder: add it to
+`.gitignore` with the history file.
 Add it to `.gitignore` if the workspace file is committed.
 
 ### Repo states
+
+Two axes per repo. `state` is the relation to upstream (table below);
+`tree` is the working tree, `clean` or `dirty` (uncommitted changes:
+staged, unstaged or untracked), handled per `on_dirty` and never moving the
+branch. A repo can be `ahead` and `dirty` at once. `list` shows both as
+stored at the last `sync`, `add` or `refresh` (`-` before the first);
+`status` recomputes both from the working tree.
 
 | state | meaning |
 |---|---|
 | `new` | in the file, not cloned yet |
 | `up-to-date` | after sync, HEAD equals upstream |
-| `needs-update` | upstream is ahead and the branch was left alone (fetch mode, `--fetch-only`, dirty + fetch, or `refresh` saw a newer `pushed_at`) |
-| `dirty` | local changes; handled per `on_dirty`, branch not moved |
+| `ahead` | level with upstream, local commits not pushed yet (`push` sends them) |
+| `behind` | upstream is ahead and the branch was left alone (fetch mode, `--fetch-only`, dirty + fetch, or `refresh` saw a newer `pushed_at`); files from before 2026-10 say `needs-update`, read as `behind` |
 | `diverged` | local and upstream both moved; fast-forward refused |
 | `missing` | path in the file but not on disk (next sync clones) |
 | `gone` | no longer listed at the owner (after `refresh`); nothing deleted |
@@ -408,9 +450,9 @@ Add it to `.gitignore` if the workspace file is committed.
 
 | value | what `sync` does |
 |---|---|
-| `fetch` (default) | `git fetch --prune` only; branch and changes untouched; state `dirty`, or `needs-update` when upstream is ahead |
+| `fetch` (default) | `git fetch --prune` only; branch and changes untouched; state `behind` when upstream moved, else `ahead` / `up-to-date`; tree `dirty` |
 | `stash` | `git stash push -u`, `git pull --ff-only`, `git stash pop`; a pop conflict keeps the stash and sets `error` |
-| `skip` | no git command; state `dirty` |
+| `skip` | no git command; state as last recorded, tree `dirty` |
 
 Nothing ever resets, cleans or force-pulls.
 

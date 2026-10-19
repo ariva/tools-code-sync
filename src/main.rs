@@ -165,10 +165,23 @@ fn envelope(
     doc
 }
 
+/// `code-sync 1.0.0 (built 2026-10-19, commit 8f270a3)`: what `--version` prints, the first
+/// line of `-h`, and the header of every command a person reads on a terminal (same as psm).
+const VERSION_LINE: &str = concat!(
+    "code-sync ",
+    env!("CARGO_PKG_VERSION"),
+    " (built ",
+    env!("CODE_SYNC_BUILD_DATE"),
+    ", commit ",
+    env!("CODE_SYNC_GIT_HASH"),
+    ")"
+);
+
 #[derive(Parser)]
 #[command(
     name = "code-sync",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (built ", env!("CODE_SYNC_BUILD_DATE"), ", commit ", env!("CODE_SYNC_GIT_HASH"), ")"),
+    before_help = VERSION_LINE,
     about = "Keep a set of git repositories cloned and up to date"
 )]
 struct Cli {
@@ -178,7 +191,7 @@ struct Cli {
     /// Registered workspace by path, name or id (`s1`); default: the one whose folder you are in. Bare `-w`: the `workspace` command
     #[arg(short = 'w', long, global = true, value_name = "PATH|NAME|ID")]
     workspace: Option<String>,
-    /// More output (repeatable: echoes git commands)
+    /// Echo every git command with its folder (-vv: each outcome too)
     #[arg(short, long, global = true, action = clap::ArgAction::Count)]
     verbose: u8,
     /// Only errors
@@ -362,7 +375,7 @@ enum Cmd {
         #[arg(long)]
         full: bool,
     },
-    /// Show every repo: branch, ahead/behind, local changes, last sync
+    /// Show every repo now: branch, state (to upstream), tree (clean/dirty), ahead/behind, changes, last sync
     #[command(short_flag = 'S')]
     Status {
         names: Vec<String>,
@@ -375,6 +388,9 @@ enum Cmd {
         /// Only repos behind upstream
         #[arg(long)]
         behind: bool,
+        /// Add the description column
+        #[arg(long)]
+        full: bool,
     },
     /// Re-list GitHub groups: add new repos, mark gone ones
     #[command(short_flag = 'r')]
@@ -415,6 +431,19 @@ enum Cmd {
     },
     /// Where the files are: settings, workspaces dir, the current and the default workspace (also bare `-C`)
     Config,
+    /// The workspace's event log: what changed and when (also `--log`)
+    #[command(long_flag = "log")]
+    Log {
+        /// Last N lines (0: all)
+        #[arg(short, default_value_t = 20)]
+        n: usize,
+        /// Only the file path
+        #[arg(long, conflicts_with = "set")]
+        path: bool,
+        /// Store a log file in the workspace file: relative to its folder, or absolute; "" turns the log off, "default" the default back
+        #[arg(long, value_name = "PATH")]
+        set: Option<String>,
+    },
     /// Common questions and the command that answers each (docs/FAQ.md)
     ///
     /// Words filter the list, every word must match, ignoring case: `code-sync faq token`;
@@ -512,6 +541,16 @@ fn main() -> std::process::ExitCode {
 
 fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
     git::VERBOSITY.store(cli.verbose, Ordering::Relaxed);
+    // Every command a person reads opens with the version line; data for pipes and scripts
+    // (--json, a redirected stdout, completion scripts, `log --path`) and the dashboard stay
+    // clean, and -q is quiet.
+    let data_only = matches!(
+        cli.cmd,
+        None | Some(Cmd::Tui) | Some(Cmd::Select) | Some(Cmd::Completions { .. })
+    ) || matches!(cli.cmd, Some(Cmd::Log { path: true, .. }));
+    if !cli.json && !cli.quiet && !data_only && std::io::stdout().is_terminal() {
+        println!("{VERSION_LINE}\n");
+    }
     let global = config::load_global()?;
     let cwd = std::env::current_dir()?;
     let ok = std::process::ExitCode::SUCCESS;
@@ -635,6 +674,12 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             jset("workspace", &file);
             jset("root", &root);
             jset("default", global.default_workspace.as_ref() == Some(&file));
+            if ws.repo_count() == 0 {
+                ws.log(
+                    "init",
+                    &format!("workspace created, root {}", root.display()),
+                );
+            }
             if !cli.quiet {
                 let mark = if global.default_workspace.as_ref() == Some(&file) {
                     " (default)"
@@ -690,6 +735,17 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 return Ok(ok);
             }
             ws.save()?;
+            if !new.is_empty() {
+                let what = if mine {
+                    "--mine".to_string()
+                } else {
+                    targets.join(" ")
+                };
+                ws.log(
+                    "add",
+                    &format!("{} new: {} ({what})", new.len(), new.join(", ")),
+                );
+            }
             if !cli.quiet {
                 report_count(&ws, new.len());
             }
@@ -810,7 +866,8 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 }
             }
             let dst_root = dst.as_ref().map(|d| d.root()).unwrap_or_else(|| ws.root());
-            let plan = sync::move_plan(&ws, &dst_root, &selected, into.as_deref(), to.as_deref());
+            let plan =
+                sync::move_plan(&ws, dst.as_ref(), &selected, into.as_deref(), to.as_deref());
             // across workspaces both sides carry their workspace: `lab:alpha -> vendor:alpha`;
             // when the folder itself stays put only the entry changes hands, and the line says so
             let (src_tag, tag) = match &dst {
@@ -905,21 +962,36 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             if (name.is_some() || nickname.is_some()) && keys.len() != 1 {
                 bail!("--name and --nickname take exactly one repo");
             }
+            let mut changes = vec![];
             for key in &keys {
                 let r = ws.find_repo_mut(key).expect("resolved above");
+                let was = r.name.clone();
                 if let Some(n) = &name {
                     if n.is_empty() {
                         bail!("--name cannot be empty");
                     }
+                    changes.push(format!("{was} name {was:?} -> {n:?}"));
                     r.name = n.clone();
                 }
                 if let Some(k) = &nickname {
+                    changes.push(format!(
+                        "{was} nickname {:?} -> {k:?}",
+                        r.nickname.as_deref().unwrap_or("")
+                    ));
                     r.nickname = (!k.is_empty()).then_some(k.clone());
                 }
                 if let Some(g) = &group {
+                    changes.push(format!(
+                        "{was} group {:?} -> {g:?}",
+                        r.group.as_deref().unwrap_or("")
+                    ));
                     r.group = (!g.is_empty()).then_some(g.clone());
                 }
                 if let Some(d) = &description {
+                    changes.push(format!(
+                        "{was} description {:?} -> {d:?}",
+                        r.description.short
+                    ));
                     r.description_custom = !d.is_empty();
                     r.description.short = d.clone();
                 }
@@ -936,6 +1008,9 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 );
             }
             ws.save()?;
+            for c in changes {
+                ws.log("set", &c);
+            }
             Ok(ok)
         }
         Some(Cmd::Remove {
@@ -1111,12 +1186,8 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 return Ok(ok);
             }
             let commits: u32 = todo.iter().map(|p| p.ahead).sum();
-            if !yes
-                && !confirm(
-                    &format!("Push {} repos ({commits} commits)?", todo.len()),
-                    true,
-                )
-            {
+            let what = bracketed(&todo.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+            if !yes && !confirm(&format!("Push {what} ({commits} commits)?"), true) {
                 return Ok(ok);
             }
             let (tx, rx) = mpsc::channel();
@@ -1191,15 +1262,27 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             fetch,
             uncommitted,
             behind,
+            full,
         }) => {
             let ws = open(&global)?;
-            status(&ws, &names, fetch, uncommitted, behind, cli.json)?;
+            status(&ws, &names, fetch, uncommitted, behind, full, cli.json)?;
             Ok(ok)
         }
         Some(Cmd::Refresh { removed, yes }) => {
             let mut ws = open(&global)?;
             let opts = ws.opts(&global);
             let new = do_refresh(&mut ws, &opts, yes || cli.dry, removed)?;
+            if !cli.dry {
+                let gone: Vec<&str> = ws
+                    .repos()
+                    .filter(|r| r.state == State::Gone)
+                    .map(|r| r.name.as_str())
+                    .collect();
+                ws.log(
+                    "refresh",
+                    &format!("new: {}; gone: {}", new.join(", "), gone.join(", ")),
+                );
+            }
             jset("new", &new);
             jset(
                 "gone",
@@ -1285,6 +1368,15 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             if hist_old.is_file() {
                 std::fs::rename(&hist_old, &hist_new)?;
             }
+            let (log_old, log_new) = (file.with_extension("log"), target.with_extension("log"));
+            if log_old.is_file() {
+                std::fs::rename(&log_old, &log_new)?;
+            }
+            code_sync::log::event(
+                Some(&log_new),
+                "workspace",
+                &format!("renamed {stem} -> {new}"),
+            );
             for w in global.workspaces.iter_mut() {
                 if config::registry_file(w).as_deref() == Some(file.as_path()) {
                     *w = target.clone();
@@ -1332,7 +1424,12 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
             config::save_global(&global)?;
             jset("default", &global.default_workspace);
             match &global.default_workspace {
-                Some(d) => say!("{}", d.display()),
+                Some(d) => {
+                    if let Ok(w) = Workspace::load(d) {
+                        w.log("workspace", "made the default");
+                    }
+                    say!("{}", d.display())
+                }
                 None => say!("(no default workspace)"),
             }
             Ok(ok)
@@ -1444,6 +1541,12 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                     .ok()
                     .map(|f| f.with_extension("history.json")),
             );
+            let log_file = current
+                .as_ref()
+                .ok()
+                .and_then(|f| Workspace::load(f).ok())
+                .and_then(|w| w.log_file());
+            jset("log", &log_file);
             jset("default", &default);
             jset("xdg_config_home", std::env::var_os("XDG_CONFIG_HOME"));
             say!("settings    {}{}", settings.display(), exists(&settings));
@@ -1460,6 +1563,10 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                         f.with_extension("history.json").display(),
                         exists(&f.with_extension("history.json"))
                     );
+                    match &log_file {
+                        Some(l) => say!("log         {}{}", l.display(), exists(l)),
+                        None => say!("log         off (log = \"\" in the workspace file)"),
+                    }
                 }
                 Err(e) => say!("workspace   none here ({e})"),
             }
@@ -1476,6 +1583,50 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 say!(
                     "(set XDG_CONFIG_HOME to move the config dir; init --local keeps a workspace file in its folder)"
                 );
+            }
+            Ok(ok)
+        }
+        Some(Cmd::Log { n, path, set }) => {
+            let mut ws = open(&global)?;
+            if let Some(p) = set {
+                ws.data.opts.log = (p != "default").then_some(p);
+                ws.save()?;
+                let msg = match ws.log_file() {
+                    Some(f) => format!("log file {}", f.display()),
+                    None => "log off".into(),
+                };
+                ws.log("workspace", &msg);
+                jset("log", ws.log_file());
+                say!("{msg}");
+                return Ok(ok);
+            }
+            let file = ws.log_file();
+            jset("file", &file);
+            let Some(file) = file else {
+                jset("entries", Vec::<String>::new());
+                say!(
+                    "log off (log = \"\" in {}); `log --set default` turns it on",
+                    ws.file.display()
+                );
+                return Ok(ok);
+            };
+            let entries = code_sync::log::tail(&file, n);
+            jset("entries", &entries);
+            if path {
+                say!("{}", file.display());
+            } else {
+                say!(
+                    "log {}{}",
+                    file.display(),
+                    if file.is_file() {
+                        ""
+                    } else {
+                        "   (nothing logged yet)"
+                    }
+                );
+                for e in entries {
+                    say!("{e}");
+                }
             }
             Ok(ok)
         }
@@ -1817,11 +1968,11 @@ fn init_dir(ws: &mut Workspace, dir: &Path, depth: usize) -> Result<Vec<String>>
             .strip_prefix(&root)
             .map(|r| r.to_string_lossy().to_string())
             .unwrap_or(p.to_string_lossy().to_string());
+        if ws.repos().any(|r| r.path == rel) {
+            continue; // already tracked, in this folder group or any other
+        }
         let st = git::status(&p).unwrap_or_default();
         let g = ws.group_mut(&group_url, Kind::Dir);
-        if g.repos.iter().any(|r| r.path == rel) {
-            continue;
-        }
         let mut r = Repo::new(&name, &url, &rel);
         if let Ok(t) = github::parse_url(&url) {
             r.url = t.https_url();
@@ -2010,12 +2161,14 @@ fn run_sync(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn status(
     ws: &Workspace,
     names: &[String],
     fetch: bool,
     uncommitted: bool,
     behind: bool,
+    full: bool,
     json: bool,
 ) -> Result<()> {
     let keys = ws.resolve_repos(names)?;
@@ -2044,41 +2197,59 @@ fn status(
     if json {
         let v: Vec<serde_json::Value> = rows
             .iter()
-            .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": r.state.name(), "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "path": r.path, "git": st}))
+            .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": sync::live_state(r.state, st.as_ref()).name(), "dirty": st.as_ref().map(|s| s.dirty()), "stored_state": r.state.name(), "stored_dirty": r.dirty, "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "path": r.path, "git": st}))
             .collect();
         jdata(v);
         return Ok(());
     }
     say!(
-        "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} description",
-        "",
+        "{:<4} {:<36} {:<16} {:<12} {:<5} {:<11} {:<12} {:<20} {:<8}{}",
+        "sync",
         "name",
-        "state",
         "branch",
-        "+",
-        "-",
-        "changes",
+        "state",
+        "tree",
+        "commits +/-",
+        "files",
         "updated_at",
-        "hash"
+        "hash",
+        if full { " description" } else { "" }
     );
-    for (r, st) in rows {
-        let (branch, ahead, behind, dirty) = match &st {
-            Some(s) => (s.branch.clone(), s.ahead, s.behind, s.dirty_label()),
-            None => ("-".into(), 0, 0, "-".into()),
+    let mut any_changes = false;
+    for (r, st) in &rows {
+        let (branch, ahead, behind, changes, tree) = match &st {
+            Some(s) => (
+                s.branch.clone(),
+                s.ahead,
+                s.behind,
+                s.dirty_label(),
+                if s.dirty() { "dirty" } else { "clean" },
+            ),
+            None => ("-".into(), 0, 0, "-".into(), "-"),
         };
         say!(
-            "{:<3} {:<36} {:<12} {:<16} {:>3}/{:<3} {:<12} {:<20} {:<8} {}",
+            "{:<4} {:<36} {:<16} {:<12} {:<5} {:>7}/{:<3} {:<12} {:<20} {:<8}{}",
             if r.sync { "[x]" } else { "[ ]" },
             r.name,
-            r.state.name(),
             branch,
+            sync::live_state(r.state, st.as_ref()).name(),
+            tree,
             ahead,
             behind,
-            dirty,
+            changes,
             r.updated_at.as_deref().unwrap_or("-"),
             r.hash8(),
-            r.description.short
+            if full {
+                format!(" {}", r.description.short)
+            } else {
+                String::new()
+            }
         );
+        any_changes |= st.as_ref().is_some_and(|s| s.dirty());
+    }
+    if any_changes {
+        say!();
+        say!("files: +staged ~unstaged ?untracked; commits +/-: ahead/behind upstream");
     }
     Ok(())
 }
@@ -2347,7 +2518,7 @@ fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            serde_json::json!({"no": i + 1, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
+            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
         })
         .collect();
     serde_json::json!({
@@ -2391,7 +2562,8 @@ fn list_rows<'a>(
     rows
 }
 
-/// The `list` table: `no.`, then (with `with_ws`) the workspace, then the shared columns.
+/// The `list` table: `no.`, `sync` (yes / no), then (with `with_ws`) the workspace, then the
+/// shared columns.
 fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
     let cols: Vec<&str> = config::COLUMNS
         .iter()
@@ -2418,8 +2590,8 @@ fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
                 .max(min)
         })
         .collect();
-    let line = |no: String, ws: &str, cells: Vec<String>| {
-        let mut out = format!("{no:<4}");
+    let line = |no: String, sync: &str, ws: &str, cells: Vec<String>| {
+        let mut out = format!("{no:<4} {sync:<4}");
         if with_ws {
             out.push_str(&format!(" {ws:<ws_width$}"));
         }
@@ -2432,6 +2604,7 @@ fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
         "{}",
         line(
             "no.".into(),
+            "sync",
             "workspace",
             cols.iter()
                 .map(|c| config::column_label(c).into())
@@ -2443,6 +2616,7 @@ fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
             "{}",
             line(
                 (i + 1).to_string(),
+                if r.sync { "yes" } else { "no" },
                 ws,
                 cols.iter().map(|c| config::cell(r, c)).collect()
             )

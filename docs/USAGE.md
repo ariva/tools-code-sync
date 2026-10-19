@@ -36,13 +36,13 @@ code-sync                       # dashboard: space toggles sync, s/S sync, P pus
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
-code-sync list                  # table: no. group name nickname state last-synced path url, grouped first then by name (no git); alias ls
+code-sync list                  # table: no. sync group name nickname state tree last-synced path url, grouped first then by name (no git); alias ls
 code-sync list to               # rows whose name, nickname, group or path contains the word (any of several words)
-code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: name state synced path url file
+code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: group name nickname state synced path url file
 code-sync list --all            # every registered workspace in one table, workspace first (alias --all-workspaces); `-l --all`
 code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words: any of them
-code-sync status                # git status per repo, no network; --fetch first, --uncommitted, --behind
-code-sync push                  # repos ahead of upstream, plain push, asks first
+code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
+code-sync push                  # repos ahead of upstream (state `ahead`), plain push; `--dry` lists `push NAME +N`, then asks `Push [NAME] (N commits)?`
 code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
@@ -50,7 +50,8 @@ code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p
 code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
 code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
 code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
-code-sync -C                    # where the files are: settings, workspaces dir, current workspace + history, default (= `config`)
+code-sync -C                    # where the files are: settings, workspaces dir, current workspace + history + log, default (= `config`)
+code-sync log                   # the event log (what changed, when): last 20 lines; -n 0 all, --path, --set PATH (= `--log`)
 ```
 
 A dirty repo met for the first time asks: `f` fetch only (default), `s`
@@ -62,8 +63,8 @@ stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 $ code-sync set alpha --nickname "main app" --description "Customer-facing service"
 alpha                                    main app             Customer-facing service
 $ code-sync list --full
-no.  group name   nickname  state        last synced          path   url                                    description
-1    -     alpha  main app  up-to-date   2026-10-15T17:05:48Z alpha  https://github.com/example-corp/alpha  Customer-facing service
+no.  sync group name   nickname  state        tree  last synced          path   url                                    description
+1    yes  -     alpha  main app  up-to-date   clean 2026-10-15T17:05:48Z alpha  https://github.com/example-corp/alpha  Customer-facing service
 $ code-sync set alpha beta gamma --group adobe   # one label on several repos
 $ code-sync list                            # grouped rows first, by group then name; ungrouped last
 $ code-sync sync adobe                      # a group label selects every repo in it

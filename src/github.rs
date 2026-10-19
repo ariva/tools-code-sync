@@ -281,7 +281,7 @@ pub fn merge_listing(
                 }
                 if r.state == State::Gone {
                     r.state = if r.update_hash.is_some() {
-                        State::NeedsUpdate
+                        State::Behind
                     } else {
                         State::New
                     };
@@ -290,7 +290,7 @@ pub fn merge_listing(
                     && p > u
                     && r.state == State::UpToDate
                 {
-                    r.state = State::NeedsUpdate;
+                    r.state = State::Behind;
                 }
             }
             None if group.removed.contains(&a.name) => {}

@@ -27,8 +27,13 @@ impl Out {
 }
 
 pub fn run(cwd: Option<&Path>, args: &[&str]) -> Result<Out> {
-    if VERBOSITY.load(Ordering::Relaxed) > 0 {
-        eprintln!("+ git {}", args.join(" "));
+    let v = VERBOSITY.load(Ordering::Relaxed);
+    if v > 0 {
+        // a line that can be pasted back into a shell: the folder as `-C DIR`
+        match cwd {
+            Some(d) => eprintln!("+ git -C {} {}", d.display(), args.join(" ")),
+            None => eprintln!("+ git {}", args.join(" ")),
+        }
     }
     let mut cmd = Command::new("git");
     cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
@@ -36,6 +41,15 @@ pub fn run(cwd: Option<&Path>, args: &[&str]) -> Result<Out> {
         cmd.current_dir(d);
     }
     let o = cmd.output()?;
+    if v > 1 {
+        // -vv: the outcome too, so a failing step is visible without the summary
+        let err = String::from_utf8_lossy(&o.stderr);
+        match (o.status.success(), err.lines().last()) {
+            (true, _) => eprintln!("  = ok"),
+            (false, Some(l)) => eprintln!("  = exit {}: {l}", o.status.code().unwrap_or(-1)),
+            (false, None) => eprintln!("  = exit {}", o.status.code().unwrap_or(-1)),
+        }
+    }
     Ok(Out {
         ok: o.status.success(),
         stdout: String::from_utf8_lossy(&o.stdout).into_owned(),

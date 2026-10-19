@@ -93,7 +93,7 @@ fn fixture_filters_and_merge() {
     assert_eq!(new, vec!["brand-new"]);
     assert_eq!(
         g.repos[0].state,
-        State::NeedsUpdate,
+        State::Behind,
         "pushed_at newer than updated_at"
     );
     assert_eq!(g.repos[1].state, State::Gone);
@@ -104,7 +104,7 @@ fn fixture_filters_and_merge() {
     g.repos[0].name = "alt:procs".into();
     assert!(merge_listing(&mut g, &again, "{owner}/{repo}", false).is_empty());
     assert_eq!(g.repos[0].name, "alt:procs");
-    assert_eq!(g.repos[0].state, State::NeedsUpdate);
+    assert_eq!(g.repos[0].state, State::Behind);
     assert_eq!(g.repos[0].upstream_name(), "tools-procs");
 
     // a hand-written description survives the listing

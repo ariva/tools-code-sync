@@ -181,7 +181,14 @@ fn pull(dir: &Path, old: Option<&str>) -> Outcome {
                 } else {
                     "updated"
                 };
-                outcome(State::UpToDate, Some(h), msg)
+                match git::status(dir).map(|s| s.ahead).unwrap_or(0) {
+                    0 => outcome(State::UpToDate, Some(h), msg),
+                    n => {
+                        let mut o = outcome(State::Ahead, Some(h), msg);
+                        o.msg = format!("{msg}; {n} commits to push");
+                        o
+                    }
+                }
             }
             Err(e) => failed(e),
         },
@@ -202,19 +209,27 @@ fn fetch_only(dir: &Path, dirty: bool) -> Outcome {
         Ok(h) => h,
         Err(e) => return failed(e),
     };
-    let up = git::upstream_head(dir);
-    match (up.as_deref() != Some(head.as_str()) && up.is_some(), dirty) {
-        (true, _) => outcome(
-            State::NeedsUpdate,
+    // behind: upstream moved, the branch is left alone; else the tree, then local commits
+    let st = git::status(dir).unwrap_or_default();
+    let behind = st.behind > 0
+        || (st.upstream.is_none() && git::upstream_head(dir).is_some_and(|u| u != head));
+    match (behind, dirty, st.ahead) {
+        (true, _, _) => outcome(
+            State::Behind,
             Some(head),
             "fetched; upstream ahead, branch untouched",
         ),
-        (false, true) => outcome(
-            State::Dirty,
+        (false, true, n) => outcome(
+            if n > 0 { State::Ahead } else { State::UpToDate },
             Some(head),
             "fetched; local changes, nothing to pull",
         ),
-        (false, false) => outcome(State::UpToDate, Some(head), "up to date"),
+        (false, false, 0) => outcome(State::UpToDate, Some(head), "up to date"),
+        (false, false, n) => {
+            let mut o = outcome(State::Ahead, Some(head), "up to date");
+            o.msg = format!("up to date; {n} commits to push");
+            o
+        }
     }
 }
 
@@ -232,7 +247,7 @@ fn stash_pull(dir: &Path, old: Option<&str>) -> Outcome {
             error: Some(m),
             touched: true,
         };
-    } else if out.state == State::UpToDate {
+    } else if matches!(out.state, State::UpToDate | State::Ahead) {
         out.msg += ", stash restored";
     }
     out
@@ -273,7 +288,7 @@ fn execute(
         Action::Fetch => fetch_only(dir, p.dirty),
         Action::Stash => stash_pull(dir, old),
         Action::Skip => Outcome {
-            state: State::Dirty,
+            state: r.state, // nothing looked at: the relation stays as last recorded
             hash: None,
             msg: "skipped: local changes".into(),
             error: None,
@@ -326,6 +341,7 @@ pub fn run(
                             r.on_dirty = Some(d);
                         }
                         r.state = out.state;
+                        r.dirty = p.dirty; // the tree as seen when the plan was made
                         r.error = out.error.clone();
                         if out.touched {
                             r.updated_at = Some(crate::now());
@@ -340,9 +356,7 @@ pub fn run(
                     match (&p.action, out.state) {
                         (_, State::Error) => c.failed += 1,
                         (Action::Clone, _) => c.cloned += 1,
-                        (Action::Skip, _) | (Action::AskDirty, State::Dirty) if !out.touched => {
-                            c.skipped += 1
-                        }
+                        (Action::Skip, _) | (Action::AskDirty, _) if !out.touched => c.skipped += 1,
                         _ if out.hash.is_some() && out.hash != repo.update_hash => c.updated += 1,
                         _ => {}
                     }
@@ -364,8 +378,32 @@ pub fn run(
     w.data.last_synced = Some(crate::now());
     w.save()?;
     crate::history::append(&w.history_file(), run.clone())?;
+    w.log(
+        "sync",
+        &format!(
+            "{} repos: {} updated, {} cloned, {} failed, {} skipped ({} ms)",
+            run.total, run.updated, run.cloned, run.failed, run.skipped, run.duration_ms
+        ),
+    );
     let _ = tx.send(SyncEvent::Finished(run.clone()));
     Ok(run)
+}
+
+/// The relation to upstream right now, from a fresh `git status`, against the stored state:
+/// `gone` stays (the owner no longer lists it, whatever the clone looks like); not on disk is
+/// `new` if never cloned, else `missing`; on disk the counts decide: diverged, behind, ahead,
+/// else up to date. The working tree is the other axis (`Status::dirty()`), not a state.
+/// `status` shows this; `list` shows the stored state.
+pub fn live_state(stored: State, st: Option<&git::Status>) -> State {
+    match (stored, st) {
+        (State::Gone, _) => State::Gone,
+        (State::New, None) => State::New,
+        (_, None) => State::Missing,
+        (_, Some(s)) if s.ahead > 0 && s.behind > 0 => State::Diverged,
+        (_, Some(s)) if s.behind > 0 => State::Behind,
+        (_, Some(s)) if s.ahead > 0 => State::Ahead,
+        _ => State::UpToDate,
+    }
 }
 
 /// One repo in a push plan; `skip` says why it is left alone.
@@ -454,6 +492,13 @@ pub fn push(ws: &Workspace, plan: &[PushPlanned], tx: &Sender<SyncEvent>) -> Run
         });
     }
     run.duration_ms = started.elapsed().as_millis() as u64;
+    ws.log(
+        "push",
+        &format!(
+            "{} repos: {} pushed, {} failed, {} skipped ({} ms)",
+            run.total, run.updated, run.failed, run.skipped, run.duration_ms
+        ),
+    );
     let _ = tx.send(SyncEvent::Finished(run.clone()));
     run
 }
@@ -510,6 +555,15 @@ pub fn remove(ws: &mut Workspace, plan: &[RemovePlanned]) -> Result<(usize, usiz
             deleted += 1;
         }
         gone.push(p.path.clone());
+        ws.log(
+            "remove",
+            &format!(
+                "{} ({}, folder {})",
+                p.name,
+                p.path,
+                if p.delete { "deleted" } else { "kept" }
+            ),
+        );
     }
     for g in &mut ws.data.groups {
         for r in g.repos.iter().filter(|r| gone.contains(&r.path)) {
@@ -545,15 +599,19 @@ pub struct MovePlanned {
 /// it is stored absolute. Skips: already there, target exists.
 pub fn move_plan(
     ws: &Workspace,
-    dst_root: &Path,
+    dst: Option<&Workspace>,
     repos: &[&Repo],
     into: Option<&str>,
     to: Option<&str>,
 ) -> Vec<MovePlanned> {
+    // `dst`: another workspace the entries go to; its root anchors the new paths and its
+    // entries count as taken paths, so a repo it already tracks is not added a second time
+    let holder = dst.unwrap_or(ws);
+    let dst_root = holder.root();
     let dst_root =
-        crate::config::normalize(&std::path::absolute(dst_root).unwrap_or(dst_root.into()));
+        crate::config::normalize(&std::path::absolute(&dst_root).unwrap_or(dst_root.clone()));
     let src_root = crate::config::normalize(&std::path::absolute(ws.root()).unwrap_or(ws.root()));
-    let same_ws = dst_root == src_root;
+    let same_ws = dst.is_none();
     repos
         .iter()
         .map(|r| {
@@ -578,16 +636,25 @@ pub fn move_plan(
                 to,
                 skip: None,
             };
-            if abs == from_abs {
-                // the folder is already there: nothing to do in one workspace, only the
-                // entry to carry over into another (a clone recorded by its absolute path)
-                if same_ws {
-                    p.skip = Some(format!("already at {}", p.to));
-                }
+            // order: a no-op first, then a path the holding workspace already tracks (so no
+            // second entry for one folder), then the carry-over of a clone that already sits at
+            // the target (recorded by its absolute path), then anything else on disk
+            let tracked = holder.repos().any(|x| x.path == p.to);
+            if same_ws && abs == from_abs {
+                p.skip = Some(format!("already at {}", p.to));
+            } else if tracked {
+                p.skip = Some(match dst {
+                    Some(d) => format!(
+                        "target exists: {} (an entry of workspace {})",
+                        p.to,
+                        crate::config::registry_name(&d.file)
+                    ),
+                    None => format!("target exists: {} (another entry)", p.to),
+                });
+            } else if abs == from_abs {
+                // cross-workspace, folder already in place: the entry changes hands, no rename
             } else if abs.exists() {
                 p.skip = Some(format!("target exists: {}", p.to));
-            } else if same_ws && ws.repos().any(|x| x.path == p.to) {
-                p.skip = Some(format!("target exists: {} (another entry)", p.to));
             }
             p
         })
@@ -651,6 +718,23 @@ pub fn move_repos(
             }
         }
         ws.save()?;
+        match dst.as_deref() {
+            None => ws.log("move", &format!("{} {} -> {}", p.name, p.from, p.to)),
+            Some(d) => {
+                let (src_name, dst_name) = (
+                    crate::config::registry_name(&ws.file),
+                    crate::config::registry_name(&d.file),
+                );
+                ws.log(
+                    "move-out",
+                    &format!("{} {} -> workspace {dst_name} ({})", p.name, p.from, p.to),
+                );
+                d.log(
+                    "move-in",
+                    &format!("{} {} <- workspace {src_name} ({})", p.name, p.to, p.from),
+                );
+            }
+        }
         moved += 1;
     }
     Ok(moved)

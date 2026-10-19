@@ -22,7 +22,7 @@ fn round_trip_json_and_toml() {
     std::fs::write(&j, ws_json()).unwrap();
     let ws = Workspace::load(&j).unwrap();
     assert_eq!(ws.data.opts.sync_mode, Some(SyncMode::Fetch));
-    assert_eq!(ws.repos().next().unwrap().state, State::NeedsUpdate);
+    assert_eq!(ws.repos().next().unwrap().state, State::Behind);
     assert_eq!(ws.repos().next().unwrap().hash8(), "01234567");
     // same data as TOML
     let t = dir.path().join("other").join("code-sync.toml");
