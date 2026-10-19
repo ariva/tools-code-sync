@@ -754,6 +754,19 @@ fn json_envelope_on_every_command() {
             .contains("complete -F"),
         "{v}"
     );
+    // push: per repo its plan line, commits and question (non-tty: the default, yes); `two`
+    // left the workspace above, so `one` is the only candidate; -y never asks
+    let (v, ok) = doc(&["--json", "push", "-y"]);
+    assert!(
+        ok && v["data"]["pushed_names"] == serde_json::json!(["one"])
+            && v["data"]["summary"]["updated"] == 1,
+        "{v}"
+    );
+    let (v, ok) = doc(&["--json", "push"]);
+    assert!(
+        ok && v["data"]["plan"][0]["skip"] == "nothing to push",
+        "{v}"
+    );
     let (v, ok) = doc(&["--json", "--dry", "sync", "nope"]);
     assert!(
         !ok && v["error"] == "unknown repo or group \"nope\"" && v["data"].is_null(),

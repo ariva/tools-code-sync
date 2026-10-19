@@ -1185,11 +1185,32 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 }
                 return Ok(ok);
             }
-            let commits: u32 = todo.iter().map(|p| p.ahead).sum();
-            let what = bracketed(&todo.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
-            if !yes && !confirm(&format!("Push {what} ({commits} commits)?"), true) {
+            // one repo at a time: its plan line, the commits that would go, one question;
+            // -y pushes every one without asking, a skipped repo is reported like a plan skip
+            let mut chosen = vec![];
+            for p in todo {
+                say!("{:<6} {:<40} +{}", "push", p.name, p.ahead);
+                if let Some(r) = ws.repos().find(|r| r.path == p.path) {
+                    for line in git::log_range(&ws.repo_dir(r), "@{u}", "HEAD") {
+                        say!("       {line}");
+                    }
+                }
+                let n = p.ahead;
+                if yes || confirm(&format!("Push [{}] ({n} commits)?", p.name), true) {
+                    chosen.push(p);
+                } else {
+                    say!("{:<6} {:<40} not pushed, your answer", "skip", p.name);
+                }
+            }
+            jset(
+                "pushed_names",
+                chosen.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+            );
+            if chosen.is_empty() {
+                say!("nothing pushed");
                 return Ok(ok);
             }
+            let todo = chosen;
             let (tx, rx) = mpsc::channel();
             let (quiet, json) = (cli.quiet, cli.json);
             let printer = std::thread::spawn(move || print_events(rx, quiet, json));

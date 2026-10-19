@@ -225,8 +225,10 @@ dashboard with its dry-run setting on. Other commands ignore it.
   with `--no-fetch`), then plain `git push` for every selected repo whose
   branch is ahead of its upstream and not behind it. Skipped with a reason:
   not cloned, no upstream, behind (sync first), nothing to push. Never
-  `--force`, no tags, uncommitted changes stay where they are. Asks before
-  pushing unless `-y`. Exit code 1 when a push failed.
+  `--force`, no tags, uncommitted changes stay where they are. Asks per
+  repo, after its plan line and the subjects of the commits that would go
+  (`Push [alpha] (2 commits)?`); `n` skips that repo, `-y` pushes all without
+  asking. Exit code 1 when a push failed.
 - `update`: rewrites the global file only when its `version` is older than
   the tool's (comments survive otherwise), rewrites every registered
   workspace file, then writes the completion scripts. Safe to rerun.
