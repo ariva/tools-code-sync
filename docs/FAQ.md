@@ -37,7 +37,7 @@ two can never disagree: edit the tables here and rebuild.
 | 2.9 | Which keys does the dashboard have? | `code-sync` (or `code-sync tui`) opens it, `?` or `h` inside lists every key, `q` quits; the footer shows the keys of the current screen | [dashboard](../README.md#dashboard) |
 | 2.10 | What did the last runs do, and what changed when? | `code-sync history -n 5`: one row per sync run (`started ms total updated failed skipped cloned`; `H` in the dashboard); `code-sync log -n 20`: every change as one line, e.g. `2026-10-19T00:48:05Z add 2 new: alpha, beta (.)`, then `move-in`, `set`, `sync 7 repos: 2 updated, ...` | [daily](USAGE.md#daily) |
 
-## 3. Moving and removing
+## 3. Moving, removing and renaming
 
 | # | Question | Answer | More |
 |---|---|---|---|
@@ -45,8 +45,9 @@ two can never disagree: edit the tables here and rebuild.
 | 3.2 | How do I move a repo from one workspace to another? | from inside the destination folder: `cd ~/code/vendor && code-sync move alpha .` prints `[alpha] belongs to workspace [lab]; moving it to workspace [vendor]`, the plan (`workspace: lab:alpha -> vendor:alpha`, `folder: /home/me/code/lab/alpha -> /home/me/code/vendor/alpha`) and asks `Change the workspace of [alpha] from [lab] to [vendor]? (Y/n)`; explicit: `code-sync move alpha --into-workspace vendor --into tools`; the source keeps the name on its `removed` list so `refresh` does not re-add it | [into another workspace](USAGE.md#3-into-another-workspace-explicit) |
 | 3.3 | Can `move` go to another disk? | no; it is one `rename` call, so the target must be on the same filesystem; otherwise it errors and nothing changes; clone there instead (`code-sync remove alpha`, then `add` it in the other workspace) | [move repos](USAGE.md#move-repos) |
 | 3.4 | How do I drop a repo but keep the clone? | `code-sync remove alpha` (`--dry` shows `remove alpha entry only`): the folder stays; `code-sync remove alpha --delete` also deletes the folder, only when it is clean and not ahead, else `skip ... local changes` | [remove repos](USAGE.md#remove-repos) |
-| 3.5 | How do I rename a repo, or give it a short handle? | `code-sync set old-tool --name alt-tool` (rename; `refresh` matches by URL, so it survives), `code-sync set alpha --nickname "main app"` then `code-sync sync "main app"`; `code-sync set alpha --nickname ""` clears | [names and groups](USAGE.md#names-nicknames-groups-descriptions) |
-| 3.6 | How do I rename a workspace? | `code-sync workspace rename lab research` prints `workspace lab -> research`; `research.toml`, its history and log are renamed, the registry and the default follow, `-w research` works at once | [names and groups](USAGE.md#names-nicknames-groups-descriptions) |
+| 3.5 | How do I give a repo a short handle? | `code-sync set alpha --nickname "main app"` then `code-sync sync "main app"`; `code-sync set alpha --nickname ""` clears | [names and groups](USAGE.md#names-nicknames-groups-descriptions) |
+| 3.6 | How do I rename a repo? | `code-sync rename old-tool alt-tool` (= `code-sync set old-tool --name alt-tool`); `refresh` matches by URL, so the new name survives; the old name still resolves through the path | [names and groups](USAGE.md#names-nicknames-groups-descriptions) |
+| 3.7 | How do I rename a workspace? | `code-sync workspace rename lab research` prints `workspace lab -> research`; `research.toml`, its history and log are renamed, the registry and the default follow, `-w research` works at once | [names and groups](USAGE.md#names-nicknames-groups-descriptions) |
 
 ## 4. Options and scripting
 

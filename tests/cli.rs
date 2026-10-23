@@ -244,7 +244,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
             && bash.contains("code-sync \"${args[@]}\" list --names 2>/dev/null"),
         "{bash}"
     );
-    for b in ["list", "sync", "status", "set"] {
+    for b in ["list", "sync", "status", "set", "rename"] {
         let label = format!("        code__sync__subcmd__{b})\n");
         let start = bash.find(&label).unwrap();
         let end = start + bash[start..].find("\n            ;;\n").unwrap();
@@ -985,8 +985,22 @@ fn set_nickname_description_and_rename() {
     // rename, any repo; the old name still resolves through the path
     csync(&home, &ws, &["set", "one", "--name", "alt:alpha"]);
     assert!(csync(&home, &ws, &["list", "alt:alpha"]).contains("alt:alpha"));
-    csync(&home, &ws, &["set", "alt:alpha", "--name", "alpha"]);
+    // `rename OLD NEW` is `set OLD --name NEW`; the envelope still says `rename`
+    let v: serde_json::Value = serde_json::from_str(&csync(
+        &home,
+        &ws,
+        &["--json", "rename", "alt:alpha", "alpha"],
+    ))
+    .unwrap();
+    assert_eq!(v["command"], "rename");
+    assert_eq!(v["options"]["repo"], "alt:alpha");
+    assert_eq!(v["options"]["name"], "alpha");
+    assert_eq!(v["data"]["repos"][0]["name"], "alpha");
     assert!(csync(&home, &ws, &["list", "alpha"]).contains("alpha"));
+    assert!(
+        !run(&home, &ws, &["rename", "alpha"]).status.success(),
+        "rename needs the new name"
+    );
     assert!(
         csync(&home, &ws, &["list", "one"]).contains("alpha"),
         "the old name still resolves through the path"

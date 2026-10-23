@@ -295,6 +295,13 @@ enum Cmd {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Rename a repo: `rename OLD NEW` is `set OLD --name NEW`
+    Rename {
+        /// Repo by name, nickname or path
+        repo: String,
+        /// New name (refresh still knows the repo: it matches by URL)
+        name: String,
+    },
     /// Drop repos from the workspace; clone folders stay unless --delete
     Remove {
         /// Repo names or paths
@@ -585,7 +592,7 @@ fn main() -> std::process::ExitCode {
     code
 }
 
-fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
+fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
     git::VERBOSITY.store(cli.verbose, Ordering::Relaxed);
     // Every command a person reads opens with the version line; data for pipes and scripts
     // `-c bash`: a shell name where a workspace file belongs is almost always `-C` mistyped
@@ -621,6 +628,16 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
         *WS_FILE.lock().unwrap() = Some(f.clone());
         Workspace::load(&f)
     };
+    // `rename OLD NEW` is `set OLD --name NEW`; the JSON envelope still says `rename`
+    if let Some(Cmd::Rename { repo, name }) = &mut cli.cmd {
+        cli.cmd = Some(Cmd::Set {
+            repos: vec![std::mem::take(repo)],
+            name: Some(std::mem::take(name)),
+            nickname: None,
+            group: None,
+            description: None,
+        });
+    }
     match cli.cmd {
         None | Some(Cmd::Tui) | Some(Cmd::Select) if cli.json => {
             // no terminal UI in JSON mode: the workspace listing instead
@@ -1005,6 +1022,7 @@ fn real_main(cli: Cli) -> Result<std::process::ExitCode> {
                 ok
             })
         }
+        Some(Cmd::Rename { .. }) => unreachable!("rewritten to `set --name` above"),
         Some(Cmd::Set {
             repos,
             name,
@@ -2525,7 +2543,9 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
             "_{f}_repos() {{\n    local i args=()\n    for ((i = 1; i < ${{#COMP_WORDS[@]}}; i++)); do\n        case \"${{COMP_WORDS[i]}}\" in\n            -w|--workspace|-c|--config) args+=(\"${{COMP_WORDS[i]}}\" \"${{COMP_WORDS[i+1]}}\") ;;\n        esac\n    done\n    {bin} \"${{args[@]}}\" list --names 2>/dev/null\n}}\n\n"
         );
         script.insert_str(0, &repos_fn);
-        for sub in ["list", "sync", "push", "status", "remove", "move", "set"] {
+        for sub in [
+            "list", "sync", "push", "status", "remove", "move", "set", "rename",
+        ] {
             let label = format!("        {f}__subcmd__{sub})\n");
             if let Some(start) = script.find(&label) {
                 let end = start + script[start..].find("\n            ;;\n").unwrap_or(0);
@@ -2558,8 +2578,10 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
                     || l.starts_with("'--into-workspace=[")
                     || l.starts_with("'::target")
                     || l.starts_with("':old");
-                // the repo positionals of list / sync / push / status / remove / move / set
-                let repo_value = l.starts_with("'*:names") || l.starts_with("'*:repos");
+                // the repo positionals of list / sync / push / status / remove / move / set / rename
+                let repo_value = l.starts_with("'*:names")
+                    || l.starts_with("'*:repos")
+                    || l.starts_with("':repo ");
                 if ws_value {
                     l.replace(":_default'", &format!(":{func}'"))
                 } else if repo_value {
@@ -2612,7 +2634,7 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
             "function __fish_{f}_repos\n    set -l cmd (commandline -opc)\n    set -l args\n    for i in (seq (count $cmd))\n        switch $cmd[$i]\n            case -w --workspace -c --config\n                set -a args $cmd[$i] $cmd[(math $i + 1)]\n        end\n    end\n    {bin} $args list --names 2>/dev/null\nend\n"
         ));
         for sub in [
-            "list", "ls", "sync", "push", "status", "remove", "move", "set",
+            "list", "ls", "sync", "push", "status", "remove", "move", "set", "rename",
         ] {
             script.push_str(&format!(
                 "complete -c {bin} -n \"__fish_{f}_using_subcommand {sub}\" -f -a \"(__fish_{f}_repos)\"\n"

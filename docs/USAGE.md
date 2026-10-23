@@ -71,7 +71,7 @@ $ code-sync sync adobe                      # a group label selects every repo i
 $ code-sync sync "main app"                 # nickname works wherever a name does
 $ code-sync move "main app" --into vendor
 $ code-sync set alpha --nickname ""          # clear it
-$ code-sync set old-tool --name "alt:tool"   # rename; refresh still knows it (matched by URL)
+$ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow
 ```
 

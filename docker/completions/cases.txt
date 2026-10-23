@@ -4,7 +4,7 @@
 # dash is typed, so option expectations end the line with `--`.
 # The first word picks the binary: code-sync or csync (same program, own scripts).
 # Blank lines and # are skipped.
-all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update +remove +move +list +set +faq +config +log
+all  | code-sync                        | +init +add +push +sync +status +refresh +select +tui +workspace +history +completions +update +remove +move +list +set +rename +faq +config +log
 all  | code-sync sy| +sync -status
 all  | code-sync st| +status -sync
 all  | code-sync --| +--config +--workspace +--verbose +--quiet +--json +--dry +--version
@@ -64,6 +64,7 @@ all  | code-sync -w lab sync | +alpha +main +tools
 all  | code-sync -w l1 list | +alpha
 all  | code-sync -w lab status | +alpha
 all  | code-sync -w lab set | +alpha +main
+all  | code-sync -w lab rename | +alpha +main
 all  | code-sync -w lab add | -alpha
 bash | code-sync -w lab -l | +alpha
 bash | code-sync -w lab -s | +alpha +--fetch-only

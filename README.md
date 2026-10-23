@@ -73,6 +73,7 @@ code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [-
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-j N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
 code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
+code-sync rename <REPO> <NAME>                same as `set REPO --name NAME`
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
@@ -98,7 +99,7 @@ lists workspace `lab`.
 Shell completion offers workspace names and ids after `-w`,
 `--into-workspace` and for `workspace default|rename`, and repo names,
 nicknames and groups of the selected workspace after `list`, `sync`,
-`push`, `status`, `remove`, `move` and `set` (`gss -w lab sync <TAB>`;
+`push`, `status`, `remove`, `move`, `set` and `rename` (`gss -w lab sync <TAB>`;
 bash, zsh, fish ask the installed binary at completion time). In bash the
 flag forms are offered too (`-<TAB>`, `-w -<TAB>`) and understood, so `gss
 -w lab -l <TAB>` completes like `list`. An alias (`alias gss=code-sync`) needs
@@ -148,7 +149,7 @@ else is printed there), same envelope as psm:
 `workspace.list`, no command is `list`); `options` holds what was typed, by
 clap id; `workspace` is the resolved file or null. `data` per command:
 `init` {settings, workspace, root, default}, `add` {new, repos, summary},
-`sync` / `push` {plan, repos, summary}, `move` / `remove` {plan, moved |
+`sync` / `push` {plan, repos, summary}, `set` / `rename` {repos}, `move` / `remove` {plan, moved |
 removed, deleted, skipped}, `refresh` {new, gone, removed_hidden}, `status`
 rows, `list` {workspace, config, root, repos} or an array, `workspace list`
 rows (id, name, file, root, default, current, repos, last_synced), `workspace default` {default}, `config` {config_dir, settings, workspaces_dir, workspace, history, log, default, xdg_config_home}, `log` {file, entries}, `history` runs, `update` {settings,
@@ -250,11 +251,13 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `--name` and `--nickname` take one), `--description` replaces the GitHub
   text (and keeps it through `refresh`). `""` clears. Text with spaces:
   quote it, `set alpha --nickname "my alpha"`.
+- `rename OLD NEW`: `set OLD --name NEW` in two words (same output, same
+  `set` line in the event log; JSON reports `command: rename`).
 - `workspace rename OLD NEW`: renames a global workspace file
   (`workspaces/OLD.toml` to `NEW.toml`, its history file too) and fixes the
   registry and the default. A `--local` workspace is named by its folder.
 - **Naming repos** on any command (`sync`, `push`, `status`, `list`,
-  `move`, `remove`, `set`): a word is looked up as a name first, then as a
+  `move`, `remove`, `set`, `rename`): a word is looked up as a name first, then as a
   nickname, then as a path, then as a group (every repo with that label:
   `sync adobe`). The dashboard's `/` search also matches nicknames and
   groups.
