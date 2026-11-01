@@ -118,8 +118,6 @@ impl State {
 pub struct CloneOpts {
     #[serde(default)]
     pub depth: u32,
-    #[serde(default)]
-    pub submodules: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -279,6 +277,9 @@ fn one() -> u32 {
 fn is_false(b: &bool) -> bool {
     !*b
 }
+fn yes() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -315,6 +316,10 @@ pub struct Repo {
     pub sync: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_dirty: Option<OnDirty>,
+    /// `git submodule update --init --recursive` after this repo is cloned or pulled. Always
+    /// written, so a file from before the key gets `submodules = true` on its next save.
+    #[serde(default = "yes")]
+    pub submodules: bool,
     pub path: String,
     /// Your own short handle; accepted wherever a name or path is (`sync`, `move`, `list`...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -364,6 +369,7 @@ impl Repo {
             auth: None,
             sync: true,
             on_dirty: None,
+            submodules: true,
             path: path.into(),
             nickname: None,
             group: None,

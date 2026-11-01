@@ -72,7 +72,7 @@ code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAM
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-j N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
-code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT]   rename, nickname, group, description ("" clears)
+code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT] [--submodules true|false]   rename, nickname, group, description ("" clears), submodules
 code-sync rename <REPO> <NAME>                same as `set REPO --name NAME`
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
@@ -229,7 +229,14 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `removed` list, so listings skip it until `refresh --removed` offers it
   again. `-n` prints the plan; asks unless `-y`.
 - `sync`: default covers repos with `sync: true`; names or paths select
-  explicitly; `--all` includes switched-off repos. The
+  explicitly; `--all` includes switched-off repos. After a clone or a pull
+  every repo with `submodules = true` (the default) gets `git submodule
+  update --init --recursive`, so its submodules sit at the commits the repo
+  records; the repo's line says how many moved (`updated; 2 submodules
+  updated`). Fetch-only and skipped repos are left alone, the branch did not
+  move. A failing submodule update (no access, a gitlink missing from
+  `.gitmodules`) is reported as `error` with the message pointing at
+  `set --submodules false`; the pull itself stays. `set REPO --submodules false` turns it off per repo. The
   workspace file is saved after every repo, so Ctrl-C keeps progress. Exit
   code 1 when any repo errored.
 - `push`: the only command that writes to a remote. Fetches first (skip
@@ -242,7 +249,8 @@ dashboard with its dry-run setting on. Other commands ignore it.
   asking. Exit code 1 when a push failed.
 - `update`: rewrites the global file only when its `version` is older than
   the tool's (comments survive otherwise), rewrites every registered
-  workspace file, then writes the completion scripts. Safe to rerun.
+  workspace file (keys added since, such as `submodules`, appear with their
+  defaults), then writes the completion scripts. Safe to rerun.
 - `ls` (`list`): the workspace file as a table, file order; no git, no
   network. `--json` gives the same fields as objects.
 - `set`: `--name` renames a repo (`refresh` matches listed repos by URL, so
@@ -250,7 +258,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   labels it (`set alpha beta gamma --group adobe` takes several repos;
   `--name` and `--nickname` take one), `--description` replaces the GitHub
   text (and keeps it through `refresh`). `""` clears. Text with spaces:
-  quote it, `set alpha --nickname "my alpha"`.
+  quote it, `set alpha --nickname "my alpha"`. `--submodules false` stops
+  `sync` from running `git submodule update --init --recursive` after this
+  repo's clone and pull; `--submodules true` (the default) turns it back on.
 - `rename OLD NEW`: `set OLD --name NEW` in two words (same output, same
   `set` line in the event log; JSON reports `command: rename`).
 - `workspace rename OLD NEW`: renames a global workspace file
@@ -306,7 +316,7 @@ commit, `on_dirty`, then state, tree and last synced. `path`, `url` and
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
-| `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `o` open folder, `e` edit |
+| `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
 | `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
@@ -354,7 +364,6 @@ on_dirty = "fetch"            # default answer for dirty repos: fetch | stash | 
 
 [defaults.clone]
 depth = 0                     # 0 = full clone
-submodules = false
 
 [defaults.filters]
 include_archived = false
@@ -398,6 +407,7 @@ dashboard's `C` popup was used. Same keys in JSON:
           "ssh_url": "git@github.com:example-corp/procs.git",
           "sync": true,
           "on_dirty": "fetch",
+          "submodules": true,
           "path": "example-corp/procs",
           "nickname": "procs",
           "group": "tools",
@@ -422,7 +432,10 @@ Only the `github-*` kinds are re-listed by `refresh`. A group's `removed =
 ["name", ...]` (written by `remove`, omitted when empty) keeps those repos
 out of every listing until `refresh --removed`. `path` is relative to
 `root` and is the repo's unique key; `auth` and `on_dirty` per repo override
-the workspace. `nickname` and `group` are yours; `description_custom` marks a description
+the workspace. `submodules` (default `true`) makes `sync` run `git submodule
+update --init --recursive` after the repo is cloned or pulled; it is always
+written, so a file from before the key gets `submodules = true` on its next
+save (`sync`, `set`, `update`). `nickname` and `group` are yours; `description_custom` marks a description
 set by hand (`refresh` keeps it). Optional fields (`error`, undecided `on_dirty`, empty
 `description`) are omitted, so the TOML form has the same keys.
 
@@ -484,7 +497,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (39 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (41 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

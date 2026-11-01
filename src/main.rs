@@ -18,6 +18,9 @@ use std::sync::mpsc;
 static JSON: AtomicBool = AtomicBool::new(false);
 static DATA: Mutex<Option<serde_json::Value>> = Mutex::new(None);
 static WS_FILE: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Held while an inquire prompt owns the terminal (raw mode): the sync printer takes it per
+/// line, so no result line lands mid-prompt and staircases; two dirty questions queue up.
+static PROMPT: Mutex<()> = Mutex::new(());
 
 macro_rules! say {
     ($($t:tt)*) => {
@@ -294,6 +297,9 @@ enum Cmd {
         /// Text shown by `list --full`; kept on refresh once set by hand
         #[arg(long)]
         description: Option<String>,
+        /// Run `git submodule update --init --recursive` after this repo's clone and pull (default true)
+        #[arg(long, value_name = "true|false")]
+        submodules: Option<bool>,
     },
     /// Rename a repo: `rename OLD NEW` is `set OLD --name NEW`
     Rename {
@@ -636,6 +642,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             nickname: None,
             group: None,
             description: None,
+            submodules: None,
         });
     }
     match cli.cmd {
@@ -1029,10 +1036,18 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             nickname,
             group,
             description,
+            submodules,
         }) => {
             let mut ws = open(&global)?;
-            if name.is_none() && nickname.is_none() && group.is_none() && description.is_none() {
-                bail!("nothing to set: give --name, --nickname, --group or --description");
+            if name.is_none()
+                && nickname.is_none()
+                && group.is_none()
+                && description.is_none()
+                && submodules.is_none()
+            {
+                bail!(
+                    "nothing to set: give --name, --nickname, --group, --description or --submodules"
+                );
             }
             let keys = ws.resolve_repos(&repos)?;
             if (name.is_some() || nickname.is_some()) && keys.len() != 1 {
@@ -1071,9 +1086,13 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     r.description_custom = !d.is_empty();
                     r.description.short = d.clone();
                 }
+                if let Some(s) = submodules {
+                    changes.push(format!("{was} submodules {} -> {s}", r.submodules));
+                    r.submodules = s;
+                }
                 jpush(
                     "repos",
-                    serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "path": r.path}),
+                    serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "submodules": r.submodules, "path": r.path}),
                 );
                 say!(
                     "{:<12} {:<40} {:<20} {}",
@@ -1910,6 +1929,7 @@ fn ask_dirty(name: &str) -> OnDirty {
     }
     let labels: Vec<&str> = OnDirty::ALL.iter().map(|o| o.label()).collect();
     plain_prompts();
+    let _terminal = PROMPT.lock().unwrap_or_else(|p| p.into_inner());
     let picked = inquire::Select::new(
         &format!("{name} has local changes. How to sync it (stored per repo)?"),
         labels.clone(),
@@ -2224,6 +2244,7 @@ fn print_events(rx: mpsc::Receiver<sync::SyncEvent>, quiet: bool, json: bool) ->
                         serde_json::json!({"name": name, "state": state.name(), "hash": hash, "message": msg}),
                     );
                 } else if !quiet || state == State::Error {
+                    let _terminal = PROMPT.lock().unwrap_or_else(|p| p.into_inner());
                     say!(
                         "{:<40} {:<12} {:<8} {}",
                         name,
@@ -2334,7 +2355,7 @@ fn status(
     if json {
         let v: Vec<serde_json::Value> = rows
             .iter()
-            .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": sync::live_state(r.state, st.as_ref()).name(), "dirty": st.as_ref().map(|s| s.dirty()), "stored_state": r.state.name(), "stored_dirty": r.dirty, "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "path": r.path, "git": st}))
+            .map(|(r, st)| serde_json::json!({"name": r.name, "sync": r.sync, "state": sync::live_state(r.state, st.as_ref()).name(), "dirty": st.as_ref().map(|s| s.dirty()), "stored_state": r.state.name(), "stored_dirty": r.dirty, "hash": r.update_hash, "updated_at": r.updated_at, "on_dirty": r.on_dirty.map(|o| o.name()), "submodules": r.submodules, "path": r.path, "git": st}))
             .collect();
         jdata(v);
         return Ok(());
@@ -2858,7 +2879,7 @@ fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "path": r.path, "url": r.url, "description": r.description.short})
+            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "submodules": r.submodules, "path": r.path, "url": r.url, "description": r.description.short})
         })
         .collect();
     serde_json::json!({

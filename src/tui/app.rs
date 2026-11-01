@@ -115,7 +115,7 @@ dashboard
   q            quit (a running sync finishes its current repos)
 
 detail (enter)
-  d  cycle on_dirty     u  cycle auth     o  open folder     e  edit     esc  back
+  d  cycle on_dirty     u  cycle auth     m  toggle submodules     o  open folder     e  edit     esc  back
 
 edit (e)
   up/down pick a field, enter to type, enter saves, esc cancels
@@ -820,6 +820,7 @@ impl App {
                         Auth::Ssh
                     })
                 }),
+                Key::Char('m') => self.edit_repo(|r| r.submodules = !r.submodules),
                 Key::Char('o') => {
                     if let Some(r) = self.current_repo() {
                         let dir = self.ws.lock().unwrap().repo_dir(&r);
@@ -1130,7 +1131,7 @@ impl App {
             Screen::Dashboard => {
                 "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
             }
-            Screen::Detail => "d on_dirty  u auth  o open folder  e edit  esc back",
+            Screen::Detail => "d on_dirty  u auth  m submodules  o open folder  e edit  esc back",
             Screen::Edit if self.edit_buf.is_some() => {
                 "type  left/right  ctrl+left/right word  home/end  enter save  esc cancel"
             }

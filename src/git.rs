@@ -65,14 +65,11 @@ fn must(cwd: Option<&Path>, args: &[&str]) -> Result<String> {
     Ok(o.stdout.trim().to_string())
 }
 
-pub fn clone(url: &str, dest: &Path, depth: u32, submodules: bool) -> Result<()> {
+pub fn clone(url: &str, dest: &Path, depth: u32) -> Result<()> {
     let mut args = vec!["clone", "--quiet"];
     let d = depth.to_string();
     if depth > 0 {
         args.extend(["--depth", &d]);
-    }
-    if submodules {
-        args.push("--recurse-submodules");
     }
     args.extend(["--", url]);
     let dest = dest.to_string_lossy();
@@ -167,6 +164,15 @@ pub fn status(dir: &Path) -> Result<Status> {
         Some(dir),
         &["status", "-b", "--porcelain"],
     )?))
+}
+
+/// `git submodule update --init --recursive`: every submodule checked out at the commit the
+/// superproject records, cloned first when missing. Returns how many it moved: git prints
+/// `Submodule path 'x': checked out '<sha>'` per submodule it touched, nothing when all are
+/// in place (the `registered for path` line of a first init is not a move).
+pub fn submodule_update(dir: &Path) -> Result<usize> {
+    must(Some(dir), &["submodule", "update", "--init", "--recursive"])
+        .map(|out| out.lines().filter(|l| l.contains(": checked out ")).count())
 }
 
 pub fn fetch(dir: &Path) -> Result<()> {

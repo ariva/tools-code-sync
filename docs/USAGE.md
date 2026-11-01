@@ -33,7 +33,7 @@ outside every registered root the default workspace is used.
 
 ```bash
 code-sync                       # dashboard: space toggles sync, s/S sync, P push, e edit, o settings, C columns, w workspaces, ? help
-code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty)
+code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty); submodules updated after clone / pull
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
 code-sync list                  # table: no. sync group name nickname state tree last-synced path url, grouped first then by name (no git); alias ls
@@ -71,6 +71,7 @@ $ code-sync sync adobe                      # a group label selects every repo i
 $ code-sync sync "main app"                 # nickname works wherever a name does
 $ code-sync move "main app" --into vendor
 $ code-sync set alpha --nickname ""          # clear it
+$ code-sync set alpha --submodules false     # no `git submodule update --init --recursive` after its clone / pull (default true)
 $ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow
 ```

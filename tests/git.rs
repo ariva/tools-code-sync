@@ -28,7 +28,7 @@ fn clone_status_fetch_pull_against_bare_remote() {
     let tmp = tempfile::tempdir().unwrap();
     let (bare, up) = remote(tmp.path());
     let dest = tmp.path().join("ws").join("owner").join("repo");
-    clone(bare.to_str().unwrap(), &dest, 0, false).unwrap();
+    clone(bare.to_str().unwrap(), &dest, 0).unwrap();
     assert!(is_repo(&dest));
     assert_eq!(head(&dest).unwrap(), git(&up, &["rev-parse", "HEAD"]));
     assert_eq!(remote_url(&dest).unwrap(), bare.to_str().unwrap());

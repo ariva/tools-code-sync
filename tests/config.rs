@@ -221,6 +221,15 @@ fn opts_flatten_in_toml_workspace() {
     assert_eq!(ws.data.groups[0].kind, Kind::Single);
     assert!(!ws.data.groups[0].repos[0].sync);
     assert_eq!(ws.data.groups[0].repos[0].state, State::New);
+    // a file from before the key: submodules default to on and the key is written on save
+    assert!(ws.data.groups[0].repos[0].submodules);
+    ws.save().unwrap();
+    assert!(
+        std::fs::read_to_string(&t)
+            .unwrap()
+            .contains("submodules = true"),
+        "key added on save"
+    );
 }
 
 #[test]

@@ -58,6 +58,11 @@ fn toggle_search_and_save() {
     app.key(Key::Char('d'));
     app.key(Key::Char('d'));
     assert_eq!(app.current_repo().unwrap().on_dirty, Some(OnDirty::Stash));
+    app.key(Key::Char('m'));
+    assert!(
+        !app.current_repo().unwrap().submodules,
+        "m toggles submodules"
+    );
     app.key(Key::Esc);
     assert_eq!(app.screen(), Screen::Dashboard);
     // help: ? or h open it, scroll, esc or ? close it

@@ -169,7 +169,41 @@ fn clone_url(r: &Repo, default_auth: Auth) -> String {
     }
 }
 
-fn pull(dir: &Path, old: Option<&str>) -> Outcome {
+/// After a clone or a pull moved the tree: bring the submodules to the commits the
+/// superproject now records (`Repo::submodules`). The message counts the ones that moved;
+/// a refusal (no access, bad url) turns the outcome into `error`, the hash kept because the
+/// branch itself did move.
+fn with_submodules(enabled: bool, dir: &Path, mut out: Outcome) -> Outcome {
+    if !enabled {
+        return out;
+    }
+    match git::submodule_update(dir) {
+        Ok(0) => out,
+        Ok(1) => {
+            out.msg += "; 1 submodule updated";
+            out
+        }
+        Ok(n) => {
+            out.msg += &format!("; {n} submodules updated");
+            out
+        }
+        Err(e) => {
+            let m = format!(
+                "{}; submodules: {e} (set --submodules false to skip them)",
+                out.msg
+            );
+            Outcome {
+                state: State::Error,
+                hash: out.hash,
+                msg: m.clone(),
+                error: Some(m),
+                touched: true,
+            }
+        }
+    }
+}
+
+fn pull(dir: &Path, old: Option<&str>, submodules: bool) -> Outcome {
     if let Err(e) = git::fetch(dir) {
         return failed(e);
     }
@@ -181,14 +215,15 @@ fn pull(dir: &Path, old: Option<&str>) -> Outcome {
                 } else {
                     "updated"
                 };
-                match git::status(dir).map(|s| s.ahead).unwrap_or(0) {
+                let out = match git::status(dir).map(|s| s.ahead).unwrap_or(0) {
                     0 => outcome(State::UpToDate, Some(h), msg),
                     n => {
                         let mut o = outcome(State::Ahead, Some(h), msg);
                         o.msg = format!("{msg}; {n} commits to push");
                         o
                     }
-                }
+                };
+                with_submodules(submodules, dir, out)
             }
             Err(e) => failed(e),
         },
@@ -233,11 +268,11 @@ fn fetch_only(dir: &Path, dirty: bool) -> Outcome {
     }
 }
 
-fn stash_pull(dir: &Path, old: Option<&str>) -> Outcome {
+fn stash_pull(dir: &Path, old: Option<&str>, submodules: bool) -> Outcome {
     if let Err(e) = git::stash_push(dir) {
         return failed(e);
     }
-    let mut out = pull(dir, old);
+    let mut out = pull(dir, old, submodules);
     if let Err(e) = git::stash_pop(dir) {
         let m = format!("stash pop failed, stash kept: {e}");
         out = Outcome {
@@ -275,18 +310,17 @@ fn execute(
         ref a => a.clone(),
     };
     let out = match action {
-        Action::Clone => match git::clone(
-            &clone_url(r, o.default_auth),
-            dir,
-            o.clone.depth,
-            o.clone.submodules,
-        ) {
-            Ok(()) => outcome(State::UpToDate, git::head(dir).ok(), "cloned"),
+        Action::Clone => match git::clone(&clone_url(r, o.default_auth), dir, o.clone.depth) {
+            Ok(()) => with_submodules(
+                r.submodules,
+                dir,
+                outcome(State::UpToDate, git::head(dir).ok(), "cloned"),
+            ),
             Err(e) => failed(e),
         },
-        Action::Pull => pull(dir, old),
+        Action::Pull => pull(dir, old, r.submodules),
         Action::Fetch => fetch_only(dir, p.dirty),
-        Action::Stash => stash_pull(dir, old),
+        Action::Stash => stash_pull(dir, old, r.submodules),
         Action::Skip => Outcome {
             state: r.state, // nothing looked at: the relation stays as last recorded
             hash: None,

@@ -141,6 +141,7 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
                 .map(|o| o.name().to_string())
                 .unwrap_or("(not decided)".into()),
         ),
+        kv("submodules", if r.submodules { "on" } else { "off" }.into()),
         kv("state", r.state.name().into()),
         kv("hash", r.update_hash.clone().unwrap_or("-".into())),
         kv("updated_at", r.updated_at.clone().unwrap_or("-".into())),

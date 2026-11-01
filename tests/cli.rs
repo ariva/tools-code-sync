@@ -982,6 +982,25 @@ fn set_nickname_description_and_rename() {
         v["data"]["repos"][0]["nickname"].is_null(),
         "nickname cleared: {v}"
     );
+    // submodules: on by default and written to the file; `set --submodules false` turns it off
+    assert_eq!(v["data"]["repos"][0]["submodules"], true);
+    let v: serde_json::Value = serde_json::from_str(&csync(
+        &home,
+        &ws,
+        &["--json", "set", "two", "--submodules", "false"],
+    ))
+    .unwrap();
+    assert_eq!(v["data"]["repos"][0]["submodules"], false);
+    let file = std::fs::read_to_string(home.join(".config/code-sync/workspaces/ws.toml")).unwrap();
+    assert!(
+        file.contains("submodules = false") && file.contains("submodules = true"),
+        "{file}"
+    );
+    assert!(
+        !run(&home, &ws, &["set", "two", "--submodules", "maybe"])
+            .status
+            .success()
+    );
     // rename, any repo; the old name still resolves through the path
     csync(&home, &ws, &["set", "one", "--name", "alt:alpha"]);
     assert!(csync(&home, &ws, &["list", "alt:alpha"]).contains("alt:alpha"));
