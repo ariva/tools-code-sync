@@ -66,7 +66,7 @@ find it by walking up.
 ```
 code-sync                                     dashboard (TUI) in the current workspace
 code-sync init [--local] [--name N] [--no-default] [--root DIR] [--auth https|ssh] [--format toml|json]
-code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [-y]
+code-sync add <url|path>... [--depth N] [--include-archived] [--include-forks] [--structure PATTERN] [--no-submodules] [-y]
 code-sync add --mine [...]                    own repos + orgs via token
 code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAME] [-y]   move clone folders, keep everything else
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
@@ -188,7 +188,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   flag changes). `--structure PATTERN` sets the clone path for the repos
   added by this call only: the same placeholders, or a fixed folder for one
   repo (`add https://github.com/o/r --structure tools/r`). Known repos are
-  never moved. Without `-y` on a terminal it asks before cloning;
+  never moved. `--no-submodules` stores `submodules = false` for the repos
+  added by this call, so the clone it offers right away skips `git submodule
+  update` too (later: `set NAME --submodules true|false`). Without `-y` on a terminal it asks before cloning;
   non-interactive runs clone.
 - `move`: `--into DIR` puts every named repo at `DIR/<its folder name>`
   (`move alpha delta-data --into vendor` gives `vendor/alpha`,

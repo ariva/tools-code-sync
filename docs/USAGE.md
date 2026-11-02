@@ -22,6 +22,7 @@ code-sync add https://github.com/example-corp --include-forks --include-archived
 code-sync add git@github.com:example-corp/tool.git     # one repo, ssh for that repo
 code-sync add ../old-clone                        # an existing clone, kept where it is
 code-sync add https://github.com/o/r --structure tools/r   # one repo, exact folder
+code-sync add https://github.com/o/r --no-submodules       # submodules = false for the repos added now (clone skips them too)
 ```
 
 `init` on a second folder named `lab` gets `lab-2.toml`;

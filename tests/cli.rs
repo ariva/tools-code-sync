@@ -1132,3 +1132,28 @@ fn groups_label_sort_and_select() {
         serde_json::from_str(&csync(&home, &ws, &["--json", "list", "zed"])).unwrap();
     assert_eq!(v["data"]["repos"][0]["group"], "zed");
 }
+
+#[test]
+fn add_no_submodules_marks_only_the_repos_added_now() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "--no-submodules", "-y"]);
+    csync(&home, &ws, &["add", "two", "-y"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
+    let flags: Vec<(String, bool)> = v["data"]["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["name"].as_str().unwrap().to_string(),
+                r["submodules"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [("one".to_string(), false), ("two".to_string(), true)]
+    );
+}

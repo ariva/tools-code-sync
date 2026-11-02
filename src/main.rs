@@ -257,6 +257,9 @@ enum Cmd {
         /// (placeholders {owner} {kind} {repo} {host}, or a fixed folder for one repo)
         #[arg(long, value_name = "PATTERN")]
         structure: Option<String>,
+        /// Repos added now get `submodules = false`: no `git submodule update` after clone and pull
+        #[arg(long)]
+        no_submodules: bool,
         /// No prompts: clone new repos now
         #[arg(short, long)]
         yes: bool,
@@ -786,6 +789,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             include_archived,
             include_forks,
             structure,
+            no_submodules,
             yes,
         }) => {
             let mut ws = open(&global)?;
@@ -803,6 +807,11 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             }
             for t in &targets {
                 new.extend(add_target(&mut ws, t, &opts, filters, depth, &cwd)?);
+            }
+            if no_submodules {
+                for r in ws.repos_mut().filter(|r| new.contains(&r.name)) {
+                    r.submodules = false;
+                }
             }
             let rows: Vec<serde_json::Value> = ws
                 .repos()
