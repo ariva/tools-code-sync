@@ -72,7 +72,7 @@ code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAM
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-j N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
-code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT] [--submodules true|false]   rename, nickname, group, description ("" clears), submodules
+code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT] [--submodules true|false] [--sync true|false]   rename, nickname, group, description ("" clears), submodules, sync on/off
 code-sync rename <REPO> <NAME>                same as `set REPO --name NAME`
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
@@ -162,7 +162,7 @@ never opens under `--json`.
 (`clone`, `pull`, `fetch`, `stash`, `ask`, `skip` with a reason), `push`,
 `move` and `remove` theirs, `add` lists the repos it would record (`add NAME PATH`,
 listing or folder scan still runs, no clone), `refresh` lists `new` / `gone`
-without touching the file or asking. Without a command it opens the
+with the day of each repo's last push, without touching the file or asking. Without a command it opens the
 dashboard with its dry-run setting on. Other commands ignore it.
 
 - `init`: creates the global settings file if missing, then a workspace for
@@ -263,6 +263,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   quote it, `set alpha --nickname "my alpha"`. `--submodules false` stops
   `sync` from running `git submodule update --init --recursive` after this
   repo's clone and pull; `--submodules true` (the default) turns it back on.
+  `--sync false` takes a repo out of `sync` without removing it, `--sync true`
+  puts it back: the same checkbox the picker after `add --mine` / `refresh`
+  sets, and the dashboard's `space`.
 - `rename OLD NEW`: `set OLD --name NEW` in two words (same output, same
   `set` line in the event log; JSON reports `command: rename`).
 - `workspace rename OLD NEW`: renames a global workspace file
@@ -297,10 +300,15 @@ dashboard with its dry-run setting on. Other commands ignore it.
   rows for scripts: `state` and `dirty` live, `stored_state` and
   `stored_dirty` from the file.
 - `refresh`: new repos are added with `sync: false` and offered in a picker
+  whose rows show name, day of the last push (`pushed_at`) and description
   (`-y`: enabled and cloned); repos no longer listed get state `gone`,
-  nothing is deleted. Names on a group's `removed` list are skipped and
+  nothing is deleted. The output then lists every new and gone repo as
+  `new NAME 2026-10-30 PATH` before the counts, the same under `--dry`. Names on a group's `removed` list are skipped and
   counted; `--removed` puts them into the picker too, and the ones not
-  picked go back on the list.
+  picked go back on the list. `esc` in the picker cancels the whole
+  `refresh` (`cancelled, nothing changed`, exit 1): the file is not written,
+  so the same repos are offered again next time. `enter` on nothing keeps
+  them all unchecked; `set NAME --sync true` enables one later.
 
 ## Dashboard
 

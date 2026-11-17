@@ -706,8 +706,24 @@ impl App {
                         self.status_msg = "listing refreshed: no new repos".into()
                     }
                     Ok(new) => {
+                        // name with the day of its last push, so the message says what is alive
+                        let ws = self.ws.lock().unwrap();
+                        let named: Vec<String> = new
+                            .iter()
+                            .map(|n| match ws.repos().find(|r| &r.name == n) {
+                                Some(r) => format!(
+                                    "{n} ({})",
+                                    r.pushed_at
+                                        .as_deref()
+                                        .map(|d| &d[..d.len().min(10)])
+                                        .unwrap_or("-")
+                                ),
+                                None => n.clone(),
+                            })
+                            .collect();
+                        drop(ws);
                         self.status_msg =
-                            format!("{} new repos (unchecked): {}", new.len(), new.join(", "))
+                            format!("{} new repos (unchecked): {}", new.len(), named.join(", "))
                     }
                     Err(e) => self.status_msg = format!("listing failed: {e}"),
                 }

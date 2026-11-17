@@ -303,6 +303,9 @@ enum Cmd {
         /// Run `git submodule update --init --recursive` after this repo's clone and pull (default true)
         #[arg(long, value_name = "true|false")]
         submodules: Option<bool>,
+        /// Whether `sync` touches this repo (what the picker after `add --mine` / `refresh` sets)
+        #[arg(long, value_name = "true|false")]
+        sync: Option<bool>,
     },
     /// Rename a repo: `rename OLD NEW` is `set OLD --name NEW`
     Rename {
@@ -646,6 +649,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             group: None,
             description: None,
             submodules: None,
+            sync: None,
         });
     }
     match cli.cmd {
@@ -1046,6 +1050,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             group,
             description,
             submodules,
+            sync,
         }) => {
             let mut ws = open(&global)?;
             if name.is_none()
@@ -1053,9 +1058,10 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                 && group.is_none()
                 && description.is_none()
                 && submodules.is_none()
+                && sync.is_none()
             {
                 bail!(
-                    "nothing to set: give --name, --nickname, --group, --description or --submodules"
+                    "nothing to set: give --name, --nickname, --group, --description, --submodules or --sync"
                 );
             }
             let keys = ws.resolve_repos(&repos)?;
@@ -1099,9 +1105,13 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     changes.push(format!("{was} submodules {} -> {s}", r.submodules));
                     r.submodules = s;
                 }
+                if let Some(s) = sync {
+                    changes.push(format!("{was} sync {} -> {s}", r.sync));
+                    r.sync = s;
+                }
                 jpush(
                     "repos",
-                    serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "submodules": r.submodules, "path": r.path}),
+                    serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "submodules": r.submodules, "sync": r.sync, "path": r.path}),
                 );
                 say!(
                     "{:<12} {:<40} {:<20} {}",
@@ -1443,18 +1453,31 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     .map(|g| g.removed.len())
                     .sum::<usize>(),
             );
-            if cli.dry {
-                for r in ws.repos() {
-                    if new.contains(&r.name) {
-                        say!("{:<6} {:<40} {}", "new", r.name, r.path);
-                    } else if r.state == State::Gone {
-                        say!("{:<6} {:<40} {}", "gone", r.name, r.path);
-                    }
-                }
-            } else {
+            if !cli.dry {
                 ws.save()?;
             }
             if !cli.quiet {
+                // one line per new / gone repo, with the day of its last push: a name alone
+                // does not say whether a repo is worth syncing
+                for r in ws.repos() {
+                    if new.contains(&r.name) {
+                        say!(
+                            "{:<6} {:<40} {:<10} {}",
+                            "new",
+                            r.name,
+                            pushed_day(r),
+                            r.path
+                        );
+                    } else if r.state == State::Gone {
+                        say!(
+                            "{:<6} {:<40} {:<10} {}",
+                            "gone",
+                            r.name,
+                            pushed_day(r),
+                            r.path
+                        );
+                    }
+                }
                 let hidden: usize = ws.data.groups.iter().map(|g| g.removed.len()).sum();
                 say!(
                     "{} new, {} gone, {hidden} removed (hidden; `refresh --removed` offers them)",
@@ -1909,9 +1932,11 @@ fn confirm(msg: &str, default: bool) -> bool {
 }
 
 /// Multi-select over repo names; returns the chosen names. Non-tty: `preselected` as is.
-fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Vec<String> {
+/// Esc is an error, not an empty pick: the callers save after the picker, and "picked nothing"
+/// would write the new repos as unchecked, so the next run finds nothing new to offer.
+fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Result<Vec<String>> {
     if !tty() || rows.is_empty() {
-        return preselected.to_vec();
+        return Ok(preselected.to_vec());
     }
     let defaults: Vec<usize> = rows
         .iter()
@@ -1925,11 +1950,34 @@ fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Vec<S
         .with_default(&defaults)
         .with_page_size(30)
         .prompt();
-    let picked = answered(picked, vec![]);
-    rows.into_iter()
+    let picked = match picked {
+        Err(inquire::InquireError::OperationCanceled) => bail!("cancelled, nothing changed"),
+        r => answered(r, vec![]),
+    };
+    Ok(rows
+        .into_iter()
         .filter(|(_, l)| picked.contains(l))
         .map(|(n, _)| n)
-        .collect()
+        .collect())
+}
+
+/// The day of a listed repo's last push (`pushed_at` from GitHub), `-` when it gave none.
+fn pushed_day(r: &Repo) -> &str {
+    r.pushed_at
+        .as_deref()
+        .map(|d| &d[..d.len().min(10)])
+        .unwrap_or("-")
+}
+
+/// One picker / listing row for a repo the owner lists: name, day of the last push,
+/// description. A name alone says nothing about whether the repo is alive.
+fn listed_row(r: &Repo) -> String {
+    format!(
+        "{:<40} {:<10} {}",
+        r.name,
+        pushed_day(r),
+        r.description.short
+    )
 }
 
 fn ask_dirty(name: &str) -> OnDirty {
@@ -2058,7 +2106,7 @@ fn init_mine(
             "Which orgs to include?",
             orgs.iter().map(|o| (o.clone(), o.clone())).collect(),
             &orgs,
-        )
+        )?
     };
     let structure = opts.structure().to_string();
     let mut new = vec![];
@@ -2076,14 +2124,13 @@ fn init_mine(
         let rows = ws
             .repos()
             .filter(|r| new.contains(&r.name))
-            .map(|r| {
-                (
-                    r.name.clone(),
-                    format!("{:<40} {}", r.name, r.description.short),
-                )
-            })
+            .map(|r| (r.name.clone(), listed_row(r)))
             .collect();
-        let keep = pick("Which repos to sync?", rows, &new);
+        let keep = pick(
+            "Which repos to sync (name, last push, description)?",
+            rows,
+            &new,
+        )?;
         for r in ws.repos_mut() {
             if new.contains(&r.name) {
                 r.sync = keep.contains(&r.name);
@@ -2207,14 +2254,13 @@ fn do_refresh(
         let rows = ws
             .repos()
             .filter(|r| new.contains(&r.name))
-            .map(|r| {
-                (
-                    r.name.clone(),
-                    format!("{:<40} {}", r.name, r.description.short),
-                )
-            })
+            .map(|r| (r.name.clone(), listed_row(r)))
             .collect();
-        let keep = pick("New repos found. Which to sync?", rows, &[]);
+        let keep = pick(
+            "New repos found (name, last push, description). Which to sync?",
+            rows,
+            &[],
+        )?;
         for r in ws.repos_mut() {
             if keep.contains(&r.name) {
                 r.sync = true;

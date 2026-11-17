@@ -44,7 +44,7 @@ code-sync list --all            # every registered workspace in one table, works
 code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words: any of them
 code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
 code-sync push                  # repos ahead of upstream (state `ahead`), plain push; per repo: `push NAME +N`, its commits, `Push [NAME] (N commits)?` (-y: all)
-code-sync refresh               # re-list owners: new repos go into a picker, gone ones get state gone
+code-sync refresh               # re-list owners: new repos go into a picker (name, last push, description; esc cancels, nothing written), gone ones get state gone
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
 code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p push -l list -S status -r refresh -H history -u update -f faq
@@ -73,6 +73,7 @@ $ code-sync sync "main app"                 # nickname works wherever a name doe
 $ code-sync move "main app" --into vendor
 $ code-sync set alpha --nickname ""          # clear it
 $ code-sync set alpha --submodules false     # no `git submodule update --init --recursive` after its clone / pull (default true)
+$ code-sync set alpha --sync false           # leave it out of `sync` (the picker checkbox); --sync true puts it back
 $ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow
 ```

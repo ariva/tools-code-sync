@@ -1001,6 +1001,21 @@ fn set_nickname_description_and_rename() {
             .status
             .success()
     );
+    // sync: the picker's checkbox from the CLI, so a repo added unchecked can be turned on
+    let v: serde_json::Value = serde_json::from_str(&csync(
+        &home,
+        &ws,
+        &["--json", "set", "two", "--sync", "false"],
+    ))
+    .unwrap();
+    assert_eq!(v["data"]["repos"][0]["sync"], false);
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list", "two"])).unwrap();
+    assert_eq!(v["data"]["repos"][0]["sync"], false);
+    csync(&home, &ws, &["set", "two", "--sync", "true"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list", "two"])).unwrap();
+    assert_eq!(v["data"]["repos"][0]["sync"], true);
     // rename, any repo; the old name still resolves through the path
     csync(&home, &ws, &["set", "one", "--name", "alt:alpha"]);
     assert!(csync(&home, &ws, &["list", "alt:alpha"]).contains("alt:alpha"));

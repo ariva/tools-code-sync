@@ -18,7 +18,7 @@ all  | code-sync init --local --| +--root -local
 all  | code-sync add --| +--mine +--depth +--include-archived +--include-forks +--structure +--no-submodules +--yes
 all  | code-sync refresh --| +--removed +--yes
 all  | code-sync list --| +--all +--all-workspaces +--order +--asc +--desc +--full
-all  | code-sync set a --| +--name +--nickname +--group +--description
+all  | code-sync set a --| +--name +--nickname +--group +--description +--submodules +--sync
 all  | code-sync list --order         | +group +name +nickname +state +synced +path +url +file
 all  | code-sync ls --| +--all
 all  | code-sync l| +list +ls
