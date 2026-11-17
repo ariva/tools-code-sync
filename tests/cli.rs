@@ -261,7 +261,7 @@ fn completions_name_the_binary_and_cover_the_commands() {
     assert!(
         bash.matches(dynamic).count() > 20
             && bash.contains(&format!("{dynamic} -l -d -a -n -r"))
-            && bash.contains("opts=\"-i -a -m -s -p -l -S -r -C -u -H -f -v -c -w -V -Q -h"),
+            && bash.contains("opts=\"-I -a -m -s -p -l -i -S -r -C -u -H -f -v -c -w -V -Q -h"),
         "{bash}"
     );
     let zsh = csync(home.path(), home.path(), &["completions", "zsh"]);
@@ -1146,6 +1146,106 @@ fn groups_label_sort_and_select() {
     let v: serde_json::Value =
         serde_json::from_str(&csync(&home, &ws, &["--json", "list", "zed"])).unwrap();
     assert_eq!(v["data"]["repos"][0]["group"], "zed");
+}
+
+#[test]
+fn info_by_name_number_group_and_url() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "two", "-y"]);
+    csync(&home, &ws, &["set", "one", "--group", "lab"]);
+    // by name, no network (`--local`): entry, live state, clone facts, verdict
+    let out = csync(&home, &ws, &["info", "one", "--local"]);
+    assert!(
+        out.starts_with("one  #1  workspace ws  group lab\n"),
+        "{out}"
+    );
+    for key in [
+        "url",
+        "path",
+        "sync",
+        "auth",
+        "on_dirty",
+        "state",
+        "branch",
+        "last sync",
+        "last commit",
+        "commits",
+        "first commit",
+        "branches",
+        "submodules",
+        "activity",
+    ] {
+        assert!(out.contains(&format!("\n  {key}")), "{key} missing:\n{out}");
+    }
+    assert!(out.contains("1 total, 1 in 90 days, 1 authors"), "{out}");
+    assert!(
+        out.contains("active (1 commits in 90 days, last push today)"),
+        "{out}"
+    );
+    assert!(!out.contains("github"), "--local skips GitHub: {out}");
+    // by number (row in default `list` order), group (both), URL that is in the file
+    let by_no = csync(&home, &ws, &["info", "1", "--local"]);
+    assert_eq!(by_no, out);
+    let both = csync(&home, &ws, &["-i", "lab", "two", "--local"]);
+    assert!(
+        both.contains("one  #1") && both.contains("\n\ntwo  #2"),
+        "{both}"
+    );
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
+    let url = v["data"]["repos"][1]["url"].as_str().unwrap().to_string();
+    // both clones share the one bare remote, so the URL means the first entry that has it
+    let by_url = csync(&home, &ws, &["info", &url, "--local"]);
+    assert!(by_url.starts_with("one  #1"), "{by_url}");
+    // JSON: one object per repo with the clone facts and the verdict
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "info", "two", "--local"])).unwrap();
+    let r = &v["data"]["repos"][0];
+    assert_eq!(r["name"], "two");
+    assert_eq!(r["no"], 2);
+    assert_eq!(r["cloned"], true);
+    assert_eq!(r["local"]["commits"], 1);
+    assert_eq!(r["activity"], "active");
+    assert_eq!(r["activity_days"]["active_days"], 90);
+    assert!(r["github"].is_null());
+    // thresholds: per repo via `set`, else the settings
+    csync(
+        &home,
+        &ws,
+        &["set", "two", "--active-days", "0", "--quiet-days", "1"],
+    );
+    let out = csync(&home, &ws, &["info", "two", "--local"]);
+    assert!(out.contains("(active <= 0 days, quiet <= 1 days)"), "{out}");
+    let file = std::fs::read_to_string(home.join(".config/code-sync/workspaces/ws.toml")).unwrap();
+    assert!(
+        file.contains("active_days = 0") && file.contains("quiet_days = 1"),
+        "{file}"
+    );
+    let settings = home.join(".config/code-sync/settings.toml");
+    let mut text = std::fs::read_to_string(&settings).unwrap();
+    text.push_str("\n[defaults.activity]\nactive_days = 7\nquiet_days = 30\n");
+    std::fs::write(&settings, text).unwrap();
+    let out = csync(&home, &ws, &["info", "one", "--local"]);
+    assert!(
+        out.contains("(active <= 7 days, quiet <= 30 days)"),
+        "{out}"
+    );
+    // bad targets
+    for bad in [
+        ["info", "9"],
+        ["info", "nope"],
+        ["info", "https://github.com/o"],
+    ] {
+        let o = run(&home, &ws, &bad);
+        assert!(!o.status.success(), "{bad:?}");
+    }
+    let o = run(&home, &ws, &["info", "https://gitlab.com/o/r", "--local"]);
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("only GitHub"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 #[test]

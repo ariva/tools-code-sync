@@ -175,6 +175,99 @@ pub fn submodule_update(dir: &Path) -> Result<usize> {
         .map(|out| out.lines().filter(|l| l.contains(": checked out ")).count())
 }
 
+/// The commit HEAD points at: short hash, committer date (ISO 8601 with offset), subject.
+pub struct Commit {
+    pub hash: String,
+    pub date: String,
+    pub subject: String,
+}
+
+pub fn last_commit(dir: &Path) -> Option<Commit> {
+    let line = must(
+        Some(dir),
+        &["log", "-1", "--format=%h%x09%cI%x09%s", "HEAD"],
+    )
+    .ok()?;
+    let mut it = line.splitn(3, '\t');
+    Some(Commit {
+        hash: it.next()?.to_string(),
+        date: it.next()?.to_string(),
+        subject: it.next().unwrap_or("").to_string(),
+    })
+}
+
+/// Commits reachable from HEAD, all of them or only the last `days`. A shallow clone counts
+/// what it has.
+pub fn commit_count(dir: &Path, days: Option<u32>) -> Option<usize> {
+    let since = days.map(|d| format!("--since={d}.days"));
+    let mut args = vec!["rev-list", "--count", "HEAD"];
+    if let Some(s) = &since {
+        args.push(s);
+    }
+    must(Some(dir), &args).ok()?.parse().ok()
+}
+
+/// Date of the oldest root commit under HEAD (`%cI`), the repo's birthday.
+pub fn first_commit_date(dir: &Path) -> Option<String> {
+    must(
+        Some(dir),
+        &["log", "--max-parents=0", "--format=%cI", "HEAD"],
+    )
+    .ok()?
+    .lines()
+    .map(str::to_string)
+    .min()
+}
+
+/// Distinct authors on HEAD's history.
+pub fn author_count(dir: &Path) -> Option<usize> {
+    Some(
+        must(Some(dir), &["shortlog", "-sn", "HEAD"])
+            .ok()?
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count(),
+    )
+}
+
+/// `(local, remote)` branch counts; the remote `HEAD` pointer is not a branch.
+pub fn branch_counts(dir: &Path) -> (usize, usize) {
+    let out = must(Some(dir), &["branch", "-a", "--format=%(refname)"]).unwrap_or_default();
+    let local = out.lines().filter(|l| l.starts_with("refs/heads/")).count();
+    let remote = out
+        .lines()
+        .filter(|l| l.starts_with("refs/remotes/") && !l.ends_with("/HEAD"))
+        .count();
+    (local, remote)
+}
+
+/// `git submodule status --recursive` summed up: how many, how many never initialized (`-`),
+/// how many at another commit than the superproject records (`+`, or `U` in conflict).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Submodules {
+    pub total: usize,
+    pub uninit: usize,
+    pub moved: usize,
+}
+
+pub fn submodule_status(dir: &Path) -> Submodules {
+    let out = run(Some(dir), &["submodule", "status", "--recursive"])
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let mut s = Submodules::default();
+    for l in out.lines().filter(|l| !l.trim().is_empty()) {
+        s.total += 1;
+        match l.chars().next() {
+            Some('-') => s.uninit += 1,
+            Some('+') | Some('U') => s.moved += 1,
+            _ => {}
+        }
+    }
+    s
+}
+
 pub fn fetch(dir: &Path) -> Result<()> {
     must(Some(dir), &["fetch", "--quiet", "--prune"]).map(drop)
 }

@@ -43,6 +43,11 @@ pub enum Msg {
         status: Option<Status>,
     },
     Listed(Result<Vec<String>, String>),
+    /// GitHub facts for the detail popup, fetched on a thread when it opens.
+    Github {
+        path: String,
+        result: Box<Result<crate::github::RepoInfo, String>>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -104,7 +109,7 @@ pub const COLUMNS: [&str; 14] = config::COLUMNS;
 /// `?` popup text. Keep it in step with the README's dashboard table.
 pub const HELP: &str = "\
 dashboard
-  up/down      move                       enter   detail popup
+  up/down      move                       enter   detail popup (also i)
   space        toggle sync (saved)        e       edit popup
   a / n        all on / all off (rows)    /       filter by name, nickname, group, url, text
   s / S        sync selected / sync all   f       fetch-only run
@@ -114,7 +119,7 @@ dashboard
   C            columns and sort order     ? / h   this help
   q            quit (a running sync finishes its current repos)
 
-detail (enter)
+detail (enter / i)
   d  cycle on_dirty     u  cycle auth     m  toggle submodules     o  open folder     e  edit     esc  back
 
 edit (e)
@@ -185,6 +190,14 @@ pub struct App {
     pub dry_run: bool,
     pub status_msg: String,
     pub listing: bool,
+    /// Clone facts of the repo in the detail popup, read once when it opens (`enter` / `i`).
+    pub facts: Option<crate::info::Local>,
+    /// GitHub facts for the popup's repo (its path), `Err` with the reason; `None` while loading
+    /// or when the repo is not on GitHub.
+    pub github: Option<(String, Result<crate::github::RepoInfo, String>)>,
+    pub github_loading: bool,
+    /// No GitHub requests from the popup (tests; `CODE_SYNC_OFFLINE=1`).
+    pub offline: bool,
     pub quit: bool,
     pub tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
@@ -217,6 +230,10 @@ impl App {
             dry_run: false,
             status_msg: String::new(),
             listing: false,
+            facts: None,
+            github: None,
+            github_loading: false,
+            offline: std::env::var_os("CODE_SYNC_OFFLINE").is_some(),
             quit: false,
             tx,
             rx,
@@ -453,6 +470,51 @@ impl App {
             .repos()
             .find(|r| &r.path == p)
             .cloned()
+    }
+
+    /// `enter` / `i`: the detail popup, with the clone's facts read once (git log, branches,
+    /// submodules), never per frame.
+    fn open_detail(&mut self) {
+        let Some(r) = self.current_repo() else { return };
+        let (dir, act) = {
+            let ws = self.ws.lock().unwrap();
+            (
+                ws.repo_dir(&r),
+                r.activity.unwrap_or(ws.opts(&self.global).activity()),
+            )
+        };
+        self.facts = crate::git::is_repo(&dir).then(|| crate::info::local(&dir, act));
+        self.github = None;
+        self.github_loading = false;
+        // GitHub on a thread: the popup opens at once and the counts land when they come
+        if let Some(t) = crate::github::parse_url(&r.url)
+            .ok()
+            .filter(|t| !self.offline && t.host.starts_with("github.com") && t.repo.is_some())
+        {
+            self.github_loading = true;
+            let tx = self.tx.clone();
+            let path = r.path.clone();
+            std::thread::spawn(move || {
+                let token = crate::github::token();
+                let name = t.repo.clone().unwrap_or_default();
+                let result = crate::github::repo(&t.owner, &name, token.as_deref())
+                    .map(|mut g| {
+                        crate::github::repo_counts(
+                            &mut g,
+                            &t.owner,
+                            act.active_days,
+                            token.as_deref(),
+                        );
+                        g
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Msg::Github {
+                    path,
+                    result: Box::new(result),
+                });
+            });
+        }
+        self.push(Screen::Detail);
     }
 
     fn edit_repo(&mut self, f: impl FnOnce(&mut Repo)) {
@@ -699,6 +761,12 @@ impl App {
             Msg::Status { path, status } => {
                 self.git.insert(path, status);
             }
+            Msg::Github { path, result } => {
+                if self.current_path() == Some(&path) {
+                    self.github_loading = false;
+                    self.github = Some((path, *result));
+                }
+            }
             Msg::Listed(r) => {
                 self.listing = false;
                 match r {
@@ -911,11 +979,7 @@ impl App {
             Key::Char('a') => self.set_all(true),
             Key::Char('n') => self.set_all(false),
             Key::Char('/') => self.searching = true,
-            Key::Enter => {
-                if self.current_path().is_some() {
-                    self.push(Screen::Detail)
-                }
-            }
+            Key::Enter | Key::Char('i') => self.open_detail(),
             Key::Char('s') => self.start_sync(false, None),
             Key::Char('S') => self.start_sync(true, None),
             Key::Char('f') => self.start_sync(false, Some(SyncMode::Fetch)),
@@ -1145,7 +1209,7 @@ impl App {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
             Screen::Dashboard => {
-                "space toggle  a all  n none  / search  enter detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
+                "space toggle  a all  n none  / search  enter/i detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
             }
             Screen::Detail => "d on_dirty  u auth  m submodules  o open folder  e edit  esc back",
             Screen::Edit if self.edit_buf.is_some() => {

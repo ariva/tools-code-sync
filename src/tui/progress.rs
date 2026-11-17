@@ -46,7 +46,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             if on {
                 Style::default().add_modifier(Modifier::REVERSED)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(Color::Gray)
             },
         )
     };
@@ -80,7 +80,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                     items.push(ListItem::new("    (no commits in range)"))
                 }
                 Some(log) => items.extend(log.iter().map(|c| {
-                    ListItem::new(format!("    {c}")).style(Style::default().fg(Color::DarkGray))
+                    ListItem::new(format!("    {c}")).style(Style::default().fg(Color::Gray))
                 })),
                 None => {}
             }

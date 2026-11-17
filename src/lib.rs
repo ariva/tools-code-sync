@@ -8,6 +8,7 @@ pub mod faq;
 pub mod git;
 pub mod github;
 pub mod history;
+pub mod info;
 pub mod log;
 pub mod sync;
 pub mod tui;

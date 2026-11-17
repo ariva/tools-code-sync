@@ -58,6 +58,37 @@ fn toggle_search_and_save() {
     app.key(Key::Char('d'));
     app.key(Key::Char('d'));
     assert_eq!(app.current_repo().unwrap().on_dirty, Some(OnDirty::Stash));
+    app.key(Key::Esc);
+    app.offline = true; // no GitHub request from a test
+    app.key(Key::Char('i'));
+    assert_eq!(app.screen(), Screen::Detail, "i opens the detail popup too");
+    assert!(app.facts.is_none(), "not cloned: no facts");
+    assert!(!app.github_loading, "offline: nothing fetched");
+    let path = app.current_path().unwrap().clone();
+    app.handle(Msg::Github {
+        path: "o/other".into(),
+        result: Box::new(Err("late".into())),
+    });
+    assert!(app.github.is_none(), "another repo's answer is dropped");
+    app.handle(Msg::Github {
+        path: path.clone(),
+        result: Box::new(Ok(code_sync::github::RepoInfo {
+            name: "repo0".into(),
+            stargazers_count: 7,
+            ..Default::default()
+        })),
+    });
+    assert!(!app.github_loading);
+    assert_eq!(
+        app.github
+            .as_ref()
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap()
+            .stargazers_count,
+        7
+    );
     app.key(Key::Char('m'));
     assert!(
         !app.current_repo().unwrap().submodules,

@@ -1,7 +1,7 @@
 //! GitHub: URL parsing, token lookup, REST listing with pagination.
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Filters;
 
@@ -100,6 +100,106 @@ pub struct ApiRepo {
     pub owner: Owner,
 }
 
+/// One repo as `GET /repos/{owner}/{repo}` returns it: what `info` shows for a GitHub repo.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct RepoInfo {
+    pub name: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub fork: bool,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub pushed_at: Option<String>,
+    #[serde(default)]
+    pub stargazers_count: u64,
+    #[serde(default)]
+    pub forks_count: u64,
+    /// Issues and pull requests together: GitHub does not split the number.
+    #[serde(default)]
+    pub open_issues_count: u64,
+    #[serde(default)]
+    pub subscribers_count: u64,
+    #[serde(default)]
+    pub license: Option<License>,
+    /// Filled by `repo_counts`, not by the repo endpoint.
+    #[serde(default)]
+    pub releases: Option<usize>,
+    #[serde(default)]
+    pub contributors: Option<usize>,
+    #[serde(default)]
+    pub commits: Option<usize>,
+    #[serde(default)]
+    pub recent: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct License {
+    #[serde(default)]
+    pub spdx_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+pub fn repo(owner: &str, name: &str, token: Option<&str>) -> Result<RepoInfo> {
+    let r = get(&format!("{API}/repos/{owner}/{name}"), token)?;
+    if r.status != 200 {
+        return Err(fail(r.status, &format!("repo {owner}/{name}"), token));
+    }
+    Ok(serde_json::from_str(&r.body)?)
+}
+
+/// `Link: ...; rel="last"` → that page number.
+pub fn last_page(link: &str) -> Option<usize> {
+    let part = link.split(',').find(|p| p.contains("rel=\"last\""))?;
+    // `?page=` or `&page=`, not the `page=` inside `per_page=`
+    let (i, _) = part
+        .match_indices("page=")
+        .find(|(i, _)| matches!(part.as_bytes().get(i.wrapping_sub(1)), Some(b'?' | b'&')))?;
+    part[i + 5..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// How many items a list endpoint has: one item per page, the `rel="last"` page number is
+/// the count; no `Link` means the single page holds them all (0 or 1). `None` on any error
+/// (contributors of a very large repo come back 403, for one).
+pub fn count(path: &str, token: Option<&str>) -> Option<usize> {
+    let sep = if path.contains('?') { '&' } else { '?' };
+    let r = get(&format!("{API}{path}{sep}per_page=1"), token).ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    match r.last {
+        Some(n) => Some(n),
+        None => serde_json::from_str::<Vec<serde_json::Value>>(&r.body)
+            .ok()
+            .map(|v| v.len()),
+    }
+}
+
+/// Four more requests: releases, contributors, commits on the default branch, and the
+/// commits there in the last `days`.
+pub fn repo_counts(info: &mut RepoInfo, owner: &str, days: u32, token: Option<&str>) {
+    let base = format!("/repos/{owner}/{}", info.name);
+    info.releases = count(&format!("{base}/releases"), token);
+    info.contributors = count(&format!("{base}/contributors?anon=1"), token);
+    let branch = info.default_branch.clone().unwrap_or_default();
+    info.commits = count(&format!("{base}/commits?sha={branch}"), token);
+    let since = (jiff::Timestamp::now() - jiff::Span::new().hours(i64::from(days) * 24))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    info.recent = count(&format!("{base}/commits?sha={branch}&since={since}"), token);
+}
+
 /// `Link: <url>; rel="next", ...` → the next URL.
 pub fn next_link(link: &str) -> Option<String> {
     link.split(',').find_map(|part| {
@@ -124,6 +224,8 @@ struct Resp {
     status: u16,
     body: String,
     next: Option<String>,
+    /// Page number of `rel="last"`, when the header has one.
+    last: Option<usize>,
 }
 
 fn get(url: &str, token: Option<&str>) -> Result<Resp> {
@@ -140,20 +242,24 @@ fn get(url: &str, token: Option<&str>) -> Result<Resp> {
                 status: code,
                 body: String::new(),
                 next: None,
+                last: None,
             });
         }
         Err(e) => return Err(e).with_context(|| format!("GET {url}")),
     };
-    let next = r
+    let link = r
         .headers()
         .get("link")
         .and_then(|v| v.to_str().ok())
-        .and_then(next_link);
+        .map(str::to_string);
+    let next = link.as_deref().and_then(next_link);
+    let last = link.as_deref().and_then(last_page);
     let body = r.body_mut().read_to_string()?;
     Ok(Resp {
         status: r.status().as_u16(),
         body,
         next,
+        last,
     })
 }
 
@@ -162,6 +268,9 @@ fn fail(status: u16, what: &str, token: Option<&str>) -> anyhow::Error {
         401 | 403 | 404 if token.is_none() => {
             anyhow::anyhow!("{what}: HTTP {status} without a token; {TOKEN_HINT}")
         }
+        404 => anyhow::anyhow!(
+            "{what}: HTTP 404 (no such repo, or private and the token is another account's)"
+        ),
         _ => anyhow::anyhow!("{what}: HTTP {status}"),
     }
 }

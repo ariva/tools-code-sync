@@ -88,7 +88,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         app.status_msg.clone()
     };
     let style = if app.status_msg.is_empty() {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(Color::Gray)
     } else {
         Style::default().fg(Color::Yellow)
     };

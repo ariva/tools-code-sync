@@ -72,10 +72,11 @@ code-sync move <NAME|PATH>... DIR | --into DIR | --to PATH [--into-workspace NAM
 code-sync remove [NAME|PATH...] [--forks] [--archived] [--gone] [--owner URL] [--delete] [-y]
 code-sync sync [NAME|PATH...] [--all] [--fetch-only] [--pull] [-j N] [--refresh] [-y]
 code-sync push [NAME...] [--all] [--no-fetch] [-y]   push repos ahead of upstream (plain push)
-code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT] [--submodules true|false] [--sync true|false]   rename, nickname, group, description ("" clears), submodules, sync on/off
+code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEXT] [--submodules true|false] [--sync true|false] [--active-days N] [--quiet-days N]   rename, nickname, group, description ("" clears), submodules, sync on/off, activity thresholds
 code-sync rename <REPO> <NAME>                same as `set REPO --name NAME`
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
+code-sync info <REPO|NO|URL>... [--fetch] [--local]   one repo in depth: entry, live state, last commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
 code-sync workspace [list | default [PATH|NAME|ID] | default --clear | renumber | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
@@ -87,9 +88,9 @@ code-sync config                              where the files are: settings, wor
 code-sync log [-n N] [--path] [--set PATH]    the workspace's event log: what changed and when (also --log)
 ```
 
-Short forms: `-i` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
-list, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f` faq, `-C`
-completions (`-C bash`).
+Short forms: `-I` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
+list, `-i` info, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f`
+faq, `-C` completions (`-C bash`).
 `code-sync -s alpha` is `code-sync sync alpha`. A bare `-w` (no name
 after it) is the `workspace` command, whose subcommands have short forms
 too: `-w` or `-w -l` list, `-w -d NAME` / `-w -a NAME` default (activate),
@@ -265,7 +266,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   repo's clone and pull; `--submodules true` (the default) turns it back on.
   `--sync false` takes a repo out of `sync` without removing it, `--sync true`
   puts it back: the same checkbox the picker after `add --mine` / `refresh`
-  sets, and the dashboard's `space`.
+  sets, and the dashboard's `space`. `--active-days N` / `--quiet-days N`
+  give this repo its own thresholds for `info`'s activity verdict (default:
+  the settings, 90 / 365).
 - `rename OLD NEW`: `set OLD --name NEW` in two words (same output, same
   `set` line in the event log; JSON reports `command: rename`).
 - `workspace rename OLD NEW`: renames a global workspace file
@@ -289,6 +292,25 @@ dashboard with its dry-run setting on. Other commands ignore it.
   name or id, ignoring case (`list to` finds `tools-code-sync`, `list --all
   story`). No match prints one line, not an error. `--json` gives one
   object, or with `--all` an array with one block per workspace.
+- `info`: one repo in depth, the question "is this repo alive?". A target is
+  a name, nickname, path, group label (every repo in it), a number (the row
+  in the default `list` order) or a URL / `owner/repo`; a URL the file does
+  not hold is looked up on GitHub only and marked `not in workspace`. Each
+  repo prints its entry (workspace, number, group, url, path, sync, auth, on_dirty), the
+  live `git status` (state, branch, ahead / behind, tree), the last sync, and
+  from the clone: last commit (short hash, date, subject), commits in total /
+  in the last `active_days` / authors, first commit and age, local and remote
+  branch counts, `git submodule status` summed up (`on: 3, 1 not initialized`).
+  Then the activity verdict: `active` when the last push is within
+  `active_days` (90), `quiet` within `quiet_days` (365), else `stale`;
+  `archived` wins. The two numbers come from `[defaults.activity]` in the
+  settings, the workspace file, or the repo (`set --active-days`). Unless
+  `--local`, GitHub adds stars, forks, watchers, open issues (issues and pull
+  requests, GitHub does not split them), releases, contributors, commits on
+  the default branch and in the window, created / pushed dates, license: five
+  requests per repo, so a token is worth having for a whole group (60 per
+  hour without one). `--fetch` runs `git fetch` first. `--json` gives one
+  object per repo with `local`, `github` and `activity`.
 - `status`: no network unless `--fetch`. Columns: sync flag, name, branch,
   `state` (relation to upstream as git sees it now: up-to-date, ahead,
   behind, diverged; `missing` when the folder is gone, `gone` kept from
@@ -326,7 +348,7 @@ commit, `on_dirty`, then state, tree and last synced. `path`, `url` and
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
-| `enter` | detail popup: `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
+| `enter` / `i` | detail popup: the same header and rows as `code-sync info` (entry with auth / on_dirty, live state, last commit, commits / authors, first commit, branches, submodule status, activity verdict, GitHub counts). Clone facts are read once when it opens; GitHub is fetched on a thread (`github  loading...` until it lands, the reason when it fails). `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
 | `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
@@ -378,6 +400,10 @@ depth = 0                     # 0 = full clone
 [defaults.filters]
 include_archived = false
 include_forks = false
+
+[defaults.activity]           # `info`: active when pushed within active_days, quiet within quiet_days, else stale
+active_days = 90              # also the window of the recent-commit count
+quiet_days = 365
 
 [ids]                         # short ids, handed out once; `workspace renumber` redoes them
 "/home/me/.config/code-sync/workspaces/src.toml" = "s1"
@@ -445,7 +471,9 @@ out of every listing until `refresh --removed`. `path` is relative to
 the workspace. `submodules` (default `true`) makes `sync` run `git submodule
 update --init --recursive` after the repo is cloned or pulled; it is always
 written, so a file from before the key gets `submodules = true` on its next
-save (`sync`, `set`, `update`). `nickname` and `group` are yours; `description_custom` marks a description
+save (`sync`, `set`, `update`). `activity = { active_days = 30, quiet_days = 180 }`
+(written by `set --active-days` / `--quiet-days`, omitted otherwise) gives
+one repo its own `info` thresholds. `nickname` and `group` are yours; `description_custom` marks a description
 set by hand (`refresh` keeps it). Optional fields (`error`, undecided `on_dirty`, empty
 `description`) are omitted, so the TOML form has the same keys.
 
@@ -507,7 +535,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (41 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (46 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

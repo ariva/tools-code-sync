@@ -5,7 +5,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use code_sync::config::{
     self, Auth, Format, Global, Kind, OnDirty, Order, Repo, State, SyncMode, Workspace,
 };
-use code_sync::{git, github, history, sync, tui};
+use code_sync::{git, github, history, info, sync, tui};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -217,7 +217,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Set up config: global settings plus a workspace for this folder (made the default)
-    #[command(short_flag = 'i')]
+    #[command(short_flag = 'I')]
     Init {
         /// Keep the workspace file in this folder (code-sync.toml) instead of the global config dir
         #[arg(long)]
@@ -306,6 +306,12 @@ enum Cmd {
         /// Whether `sync` touches this repo (what the picker after `add --mine` / `refresh` sets)
         #[arg(long, value_name = "true|false")]
         sync: Option<bool>,
+        /// `info` calls this repo active when its last push is at most N days old (default: settings, 90)
+        #[arg(long, value_name = "N")]
+        active_days: Option<u32>,
+        /// ... quiet up to N days, stale after (default: settings, 365)
+        #[arg(long, value_name = "N")]
+        quiet_days: Option<u32>,
     },
     /// Rename a repo: `rename OLD NEW` is `set OLD --name NEW`
     Rename {
@@ -400,6 +406,19 @@ enum Cmd {
         /// Add the description column
         #[arg(long)]
         full: bool,
+    },
+    /// One repo in depth: entry, live git state, last commit, commits / authors / age, branches, submodules, GitHub counts, activity verdict
+    #[command(short_flag = 'i')]
+    Info {
+        /// Repo by name, nickname, path, group, number (row in `list`), or a URL / owner/repo (GitHub only when not in the workspace)
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// Run git fetch first, so behind / ahead are current
+        #[arg(long)]
+        fetch: bool,
+        /// Skip GitHub: clone and workspace file only
+        #[arg(long)]
+        local: bool,
     },
     /// Show every repo now: branch, state (to upstream), tree (clean/dirty), ahead/behind, changes, last sync
     #[command(short_flag = 'S')]
@@ -650,6 +669,8 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             description: None,
             submodules: None,
             sync: None,
+            active_days: None,
+            quiet_days: None,
         });
     }
     match cli.cmd {
@@ -1051,17 +1072,22 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             description,
             submodules,
             sync,
+            active_days,
+            quiet_days,
         }) => {
             let mut ws = open(&global)?;
+            let base_activity = ws.opts(&global).activity();
             if name.is_none()
                 && nickname.is_none()
                 && group.is_none()
                 && description.is_none()
                 && submodules.is_none()
                 && sync.is_none()
+                && active_days.is_none()
+                && quiet_days.is_none()
             {
                 bail!(
-                    "nothing to set: give --name, --nickname, --group, --description, --submodules or --sync"
+                    "nothing to set: give --name, --nickname, --group, --description, --submodules, --sync, --active-days or --quiet-days"
                 );
             }
             let keys = ws.resolve_repos(&repos)?;
@@ -1108,6 +1134,18 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                 if let Some(s) = sync {
                     changes.push(format!("{was} sync {} -> {s}", r.sync));
                     r.sync = s;
+                }
+                if active_days.is_some() || quiet_days.is_some() {
+                    let old = r.activity.unwrap_or(base_activity);
+                    let new = config::Activity {
+                        active_days: active_days.unwrap_or(old.active_days),
+                        quiet_days: quiet_days.unwrap_or(old.quiet_days),
+                    };
+                    changes.push(format!(
+                        "{was} activity {}/{} -> {}/{} days",
+                        old.active_days, old.quiet_days, new.active_days, new.quiet_days
+                    ));
+                    r.activity = Some(new);
                 }
                 jpush(
                     "repos",
@@ -1409,6 +1447,15 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             } else {
                 print_table(&rows, full, true);
             }
+            Ok(ok)
+        }
+        Some(Cmd::Info {
+            targets,
+            fetch,
+            local,
+        }) => {
+            let ws = open(&global)?;
+            info(&ws, &global, &targets, fetch, local)?;
             Ok(ok)
         }
         Some(Cmd::Status {
@@ -2375,6 +2422,201 @@ fn run_sync(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// What a word on `info` means: repos of the workspace (by path) and, for a URL that is not
+/// in the file, the GitHub repo itself.
+fn info_targets(ws: &Workspace, words: &[String]) -> Result<(Vec<String>, Vec<github::Target>)> {
+    let rows = list_rows(ws, &[], Order::Group, false, &[]);
+    let mut paths = vec![];
+    let mut remote = vec![];
+    for w in words {
+        if let Ok(n) = w.parse::<usize>() {
+            match n.checked_sub(1).and_then(|i| rows.get(i)) {
+                Some(r) => paths.push(r.path.clone()),
+                None => bail!("no repo number {n}: `list` has {} rows", rows.len()),
+            }
+            continue;
+        }
+        if let Ok(keys) = ws.resolve_repos(std::slice::from_ref(w)) {
+            paths.extend(keys);
+            continue;
+        }
+        // the URL as the file has it (a local path remote too), then anything `parse_url` reads
+        if let Some(r) = ws.repos().find(|r| r.url.eq_ignore_ascii_case(w)) {
+            paths.push(r.path.clone());
+            continue;
+        }
+        let t = github::parse_url(w).with_context(|| format!("unknown repo or group {w:?}"))?;
+        if t.repo.is_none() {
+            bail!("{w}: an owner, not a repo; `info` takes one repo (`add` takes owners)");
+        }
+        let url = t.https_url();
+        match ws.repos().find(|r| r.url.eq_ignore_ascii_case(&url)) {
+            Some(r) => paths.push(r.path.clone()),
+            None if t.is_github() => remote.push(t),
+            None => bail!("{w}: not in the workspace, and only GitHub repos can be looked up"),
+        }
+    }
+    paths.dedup();
+    Ok((paths, remote))
+}
+
+fn say_rows(rows: &[(&str, String)]) {
+    for (k, v) in rows {
+        say!("  {k:<15} {v}");
+    }
+}
+
+/// `info`: one block per repo. Workspace repos get their entry, live `git status`, clone
+/// facts and (unless `--local`) GitHub counts; a URL outside the workspace gets GitHub only.
+fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: bool) -> Result<()> {
+    let (paths, remote) = info_targets(ws, words)?;
+    let opts = ws.opts(global);
+    let rows = list_rows(ws, &[], Order::Group, false, &[]);
+    let token = (!local).then(github::token).flatten();
+    let gh = |url: &str, days: u32| -> Option<Result<github::RepoInfo>> {
+        if local {
+            return None;
+        }
+        // `github.com-work` style SSH host aliases are GitHub too
+        let t = github::parse_url(url)
+            .ok()
+            .filter(|t| t.host.starts_with("github.com"))?;
+        let name = t.repo.clone()?;
+        Some(
+            github::repo(&t.owner, &name, token.as_deref()).map(|mut g| {
+                github::repo_counts(&mut g, &t.owner, days, token.as_deref());
+                g
+            }),
+        )
+    };
+    let mut first = true;
+    for p in &paths {
+        let r = ws.repos().find(|r| &r.path == p).expect("resolved above");
+        let no = rows
+            .iter()
+            .position(|x| x.path == *p)
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let dir = ws.repo_dir(r);
+        let cloned = git::is_repo(&dir);
+        let act = r.activity.unwrap_or(opts.activity());
+        let st = if cloned {
+            if fetch {
+                let _ = git::fetch(&dir);
+            }
+            git::status(&dir).ok()
+        } else {
+            None
+        };
+        let facts = cloned.then(|| info::local(&dir, act));
+        let github = gh(&r.url, act.active_days);
+        let last_push = r
+            .pushed_at
+            .clone()
+            .or_else(|| facts.as_ref().and_then(|f| f.last_date.clone()));
+        if json_mode() {
+            jpush(
+                "repos",
+                serde_json::json!({
+                    "workspace": config::registry_name(&ws.file), "no": no, "group": r.group,
+                    "name": r.name, "nickname": r.nickname, "url": r.url, "ssh_url": r.ssh_url,
+                    "path": r.path, "dir": dir, "cloned": cloned, "sync": r.sync,
+                    "auth": r.auth.map(|a| format!("{a:?}").to_lowercase()), "on_dirty": r.on_dirty.map(|o| o.name()),
+                    "state": sync::live_state(r.state, st.as_ref()).name(), "git": st,
+                    "last_synced": r.updated_at, "hash": r.update_hash, "pushed_at": r.pushed_at,
+                    "default_branch": r.default_branch, "archived": r.archived, "fork": r.fork,
+                    "submodules": r.submodules, "description": r.description.short, "error": r.error,
+                    "local": facts, "activity": info::verdict(r.archived, last_push.as_deref(), act),
+                    "activity_days": act,
+                    "github": github.as_ref().and_then(|g| g.as_ref().ok()),
+                    "github_error": github.as_ref().and_then(|g| g.as_ref().err().map(|e| e.to_string())),
+                }),
+            );
+            continue;
+        }
+        if !first {
+            say!();
+        }
+        first = false;
+        let github_text = github
+            .as_ref()
+            .map(|g| g.as_ref().cloned().map_err(|e| e.to_string()));
+        let e = info::Entry {
+            r,
+            no,
+            workspace: &config::registry_name(&ws.file),
+            dir: &dir,
+            cloned,
+            status: st.as_ref(),
+            facts: facts.as_ref(),
+            github: github_text.as_ref(),
+            github_loading: false,
+            act,
+        };
+        say!("{}", e.header());
+        say_rows(&e.rows());
+    }
+    for t in &remote {
+        let name = t.repo.clone().unwrap_or_default();
+        let act = opts.activity();
+        let g = github::repo(&t.owner, &name, token.as_deref()).map(|mut g| {
+            github::repo_counts(&mut g, &t.owner, act.active_days, token.as_deref());
+            g
+        })?;
+        let verdict = info::verdict_line(g.archived, g.pushed_at.as_deref(), g.recent, act);
+        if json_mode() {
+            jpush(
+                "repos",
+                serde_json::json!({
+                    "workspace": serde_json::Value::Null, "name": g.name, "url": g.html_url,
+                    "description": g.description, "default_branch": g.default_branch,
+                    "archived": g.archived, "fork": g.fork, "github": g,
+                    "activity": info::verdict(g.archived, g.pushed_at.as_deref(), act), "activity_days": act,
+                }),
+            );
+            continue;
+        }
+        if !first {
+            say!();
+        }
+        first = false;
+        say!(
+            "{}  not in workspace {}",
+            g.name,
+            config::registry_name(&ws.file)
+        );
+        let mut kv: Vec<(&str, String)> = vec![
+            ("url", g.html_url.clone()),
+            (
+                "default branch",
+                g.default_branch.clone().unwrap_or("-".into()),
+            ),
+            (
+                "flags",
+                match (g.archived, g.fork) {
+                    (true, true) => "archived, fork".into(),
+                    (true, false) => "archived".into(),
+                    (false, true) => "fork".into(),
+                    _ => "-".into(),
+                },
+            ),
+            (
+                "activity",
+                format!(
+                    "{verdict}  (active <= {} days, quiet <= {} days)",
+                    act.active_days, act.quiet_days
+                ),
+            ),
+        ];
+        kv.extend(info::github_rows(&g));
+        say_rows(&kv);
+        if let Some(d) = g.description.as_deref().filter(|d| !d.is_empty()) {
+            say!("  {d}");
+        }
+    }
+    Ok(())
+}
+
 fn status(
     ws: &Workspace,
     names: &[String],
@@ -2620,7 +2862,7 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
         );
         script.insert_str(0, &repos_fn);
         for sub in [
-            "list", "sync", "push", "status", "remove", "move", "set", "rename",
+            "list", "sync", "push", "status", "info", "remove", "move", "set", "rename",
         ] {
             let label = format!("        {f}__subcmd__{sub})\n");
             if let Some(start) = script.find(&label) {
@@ -2710,7 +2952,7 @@ fn completion_script(shell: clap_complete::Shell, bin: &str) -> String {
             "function __fish_{f}_repos\n    set -l cmd (commandline -opc)\n    set -l args\n    for i in (seq (count $cmd))\n        switch $cmd[$i]\n            case -w --workspace -c --config\n                set -a args $cmd[$i] $cmd[(math $i + 1)]\n        end\n    end\n    {bin} $args list --names 2>/dev/null\nend\n"
         ));
         for sub in [
-            "list", "ls", "sync", "push", "status", "remove", "move", "set", "rename",
+            "list", "ls", "sync", "push", "status", "info", "remove", "move", "set", "rename",
         ] {
             script.push_str(&format!(
                 "complete -c {bin} -n \"__fish_{f}_using_subcommand {sub}\" -f -a \"(__fish_{f}_repos)\"\n"

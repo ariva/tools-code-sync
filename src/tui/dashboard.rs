@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 use super::app::EDIT_FIELDS;
 use super::{App, clear_block};
 use crate::config::{self, State};
+use crate::info;
 
 pub fn state_color(s: State) -> Color {
     match s {
@@ -115,68 +116,47 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
 
 pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     let Some(r) = app.current_repo() else { return };
-    let inner = clear_block(f, area, &r.name);
-    let dir = app.ws.lock().unwrap().repo_dir(&r);
+    // the same header and rows as `info`: name, row in the default `list` order, workspace, group
+    let (dir, no, ws_name, act) = {
+        let ws = app.ws.lock().unwrap();
+        let mut rows: Vec<&config::Repo> = ws.repos().collect();
+        config::Order::Group.sort(&mut rows);
+        let no = rows.iter().position(|x| x.path == r.path).map(|i| i + 1);
+        (
+            ws.repo_dir(&r),
+            no.unwrap_or(0),
+            config::registry_name(&ws.file),
+            r.activity.unwrap_or(ws.opts(&app.global).activity()),
+        )
+    };
     let st = app.git.get(&r.path).cloned().flatten();
+    let github = app
+        .github
+        .as_ref()
+        .filter(|(p, _)| *p == r.path)
+        .map(|(_, g)| g);
+    let e = info::Entry {
+        r: &r,
+        no,
+        workspace: &ws_name,
+        dir: &dir,
+        cloned: crate::git::is_repo(&dir),
+        status: st.as_ref(),
+        facts: app.facts.as_ref(),
+        github,
+        github_loading: app.github_loading,
+        act,
+    };
+    let inner = clear_block(f, area, &e.header());
     let kv = |k: &str, v: String| {
         Line::from(vec![
-            Span::styled(format!("{k:<14}"), Style::default().fg(Color::DarkGray)),
+            Span::styled(format!("{k:<15} "), Style::default().fg(Color::Gray)),
             Span::raw(v),
         ])
     };
-    let mut lines = vec![
-        kv("url", r.url.clone()),
-        kv("ssh_url", r.ssh_url.clone().unwrap_or("-".into())),
-        kv("path", dir.display().to_string()),
-        kv("sync", if r.sync { "on".into() } else { "off".into() }),
-        kv(
-            "auth",
-            r.auth
-                .map(|a| format!("{a:?}").to_lowercase())
-                .unwrap_or("(default)".into()),
-        ),
-        kv(
-            "on_dirty",
-            r.on_dirty
-                .map(|o| o.name().to_string())
-                .unwrap_or("(not decided)".into()),
-        ),
-        kv("submodules", if r.submodules { "on" } else { "off" }.into()),
-        kv("state", r.state.name().into()),
-        kv("hash", r.update_hash.clone().unwrap_or("-".into())),
-        kv("updated_at", r.updated_at.clone().unwrap_or("-".into())),
-        kv("pushed_at", r.pushed_at.clone().unwrap_or("-".into())),
-        kv(
-            "default branch",
-            r.default_branch.clone().unwrap_or("-".into()),
-        ),
-        kv(
-            "flags",
-            format!(
-                "{}{}",
-                if r.archived { "archived " } else { "" },
-                if r.fork { "fork" } else { "" }
-            ),
-        ),
-    ];
-    if let Some(s) = st {
-        lines.push(kv(
-            "git",
-            format!(
-                "{}  ahead {} behind {}  {}",
-                s.branch,
-                s.ahead,
-                s.behind,
-                s.dirty_label()
-            ),
-        ));
-    }
-    if let Some(e) = &r.error {
-        lines.push(kv("error", e.clone()));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::raw(r.description.short.clone()));
+    let mut lines: Vec<Line> = e.rows().into_iter().map(|(k, v)| kv(k, v)).collect();
     if !r.description.long.is_empty() {
+        lines.push(Line::raw(""));
         lines.push(Line::raw(r.description.long.clone()));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
@@ -218,7 +198,7 @@ pub fn draw_edit(f: &mut Frame, app: &App, area: Rect) {
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(Color::Gray)
             };
             let mut spans = vec![Span::styled(
                 format!("{} {k:<12}", if i == app.edit_cursor { ">" } else { " " }),
@@ -231,7 +211,7 @@ pub fn draw_edit(f: &mut Frame, app: &App, area: Rect) {
     lines.push(Line::raw(""));
     lines.push(Line::styled(
         "empty clears group, nickname, branch, description. path renames the folder on disk.",
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(Color::Gray),
     ));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

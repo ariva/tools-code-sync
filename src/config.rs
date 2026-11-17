@@ -128,6 +128,32 @@ pub struct Filters {
     pub include_forks: bool,
 }
 
+/// Days that make `info` call a repo active (last push within `active_days`), quiet (within
+/// `quiet_days`) or stale. `active_days` is also the window of the recent-commit count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Activity {
+    #[serde(default = "ninety")]
+    pub active_days: u32,
+    #[serde(default = "year")]
+    pub quiet_days: u32,
+}
+
+fn ninety() -> u32 {
+    90
+}
+fn year() -> u32 {
+    365
+}
+
+impl Default for Activity {
+    fn default() -> Self {
+        Activity {
+            active_days: 90,
+            quiet_days: 365,
+        }
+    }
+}
+
 /// Overridable knobs. Every field optional so the same struct serves as
 /// built-in defaults, global defaults, and workspace overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -148,6 +174,8 @@ pub struct Opts {
     pub clone: Option<CloneOpts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<Filters>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
     /// Event log file: unset = `<workspace file>.log` next to the workspace file, `""` = off,
     /// a relative path counts from the workspace file's folder. Read from the workspace file
     /// only (the library logs without the global settings at hand).
@@ -167,6 +195,7 @@ impl Opts {
             on_dirty: self.on_dirty.or(base.on_dirty),
             clone: self.clone.or(base.clone),
             filters: self.filters.or(base.filters),
+            activity: self.activity.or(base.activity),
             log: self.log.or_else(|| base.log.clone()),
         }
     }
@@ -180,6 +209,7 @@ impl Opts {
             on_dirty: Some(OnDirty::Fetch),
             clone: Some(CloneOpts::default()),
             filters: Some(Filters::default()),
+            activity: Some(Activity::default()),
             log: None,
         }
     }
@@ -207,6 +237,9 @@ impl Opts {
     }
     pub fn filters(&self) -> Filters {
         self.filters.unwrap_or_default()
+    }
+    pub fn activity(&self) -> Activity {
+        self.activity.unwrap_or_default()
     }
 }
 
@@ -320,6 +353,9 @@ pub struct Repo {
     /// written, so a file from before the key gets `submodules = true` on its next save.
     #[serde(default = "yes")]
     pub submodules: bool,
+    /// This repo's own active / quiet thresholds for `info`; unset = the workspace's / global.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<Activity>,
     pub path: String,
     /// Your own short handle; accepted wherever a name or path is (`sync`, `move`, `list`...).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,6 +406,7 @@ impl Repo {
             sync: true,
             on_dirty: None,
             submodules: true,
+            activity: None,
             path: path.into(),
             nickname: None,
             group: None,

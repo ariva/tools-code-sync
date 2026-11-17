@@ -42,12 +42,15 @@ code-sync list to               # rows whose name, nickname, group or path conta
 code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: group name nickname state synced path url file
 code-sync list --all            # every registered workspace in one table, workspace first (alias --all-workspaces); `-l --all`
 code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words: any of them
+code-sync info alpha            # one repo in depth: entry, live state, last commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale
+code-sync info 3 lab            # by number (row in `list`) or group; --local skips GitHub, --fetch runs git fetch first
+code-sync info https://github.com/example-corp/alpha   # a URL outside the workspace: GitHub facts only
 code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
 code-sync push                  # repos ahead of upstream (state `ahead`), plain push; per repo: `push NAME +N`, its commits, `Push [NAME] (N commits)?` (-y: all)
 code-sync refresh               # re-list owners: new repos go into a picker (name, last push, description; esc cancels, nothing written), gone ones get state gone
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
-code-sync -s; code-sync -l      # short forms: -i init -a add -m move -s sync -p push -l list -S status -r refresh -H history -u update -f faq
+code-sync -s; code-sync -l      # short forms: -I init -a add -m move -s sync -p push -l list -i info -S status -r refresh -H history -u update -f faq
 code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
 code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
 code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
@@ -74,6 +77,7 @@ $ code-sync move "main app" --into vendor
 $ code-sync set alpha --nickname ""          # clear it
 $ code-sync set alpha --submodules false     # no `git submodule update --init --recursive` after its clone / pull (default true)
 $ code-sync set alpha --sync false           # leave it out of `sync` (the picker checkbox); --sync true puts it back
+$ code-sync set alpha --active-days 30 --quiet-days 180   # this repo's own thresholds for `info`'s active | quiet | stale (default: settings, 90 / 365)
 $ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow
 ```
