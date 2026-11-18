@@ -369,6 +369,48 @@ fn page_and_home_end_keys_move_every_cursor() {
 }
 
 #[test]
+fn colon_jumps_to_a_row_number() {
+    let (_t, mut app) = app_with(25);
+    app.key(Key::Char(':'));
+    app.key(Key::Char('1'));
+    assert_eq!(app.cursor, 0, "row 1");
+    app.key(Key::Char('2'));
+    assert_eq!(app.cursor, 11, "row 12 as the second digit lands");
+    app.key(Key::Char('x'));
+    assert_eq!(app.jump.as_ref().unwrap().0, "12", "only digits count");
+    app.key(Key::Enter);
+    assert!(
+        app.jump.is_none() && app.cursor == 11,
+        "enter keeps the row"
+    );
+    // backspace edits; a number no row has leaves the cursor where the last match put it
+    app.key(Key::Char(':'));
+    app.key(Key::Char('2'));
+    app.key(Key::Char('5'));
+    assert_eq!(app.cursor, 24, "row 25");
+    app.key(Key::Backspace);
+    assert_eq!(app.cursor, 1, "row 2");
+    app.key(Key::Char('9'));
+    assert_eq!(app.cursor, 1, "no row 29");
+    app.key(Key::Esc);
+    assert!(app.jump.is_none());
+    assert_eq!(app.cursor, 11, "esc goes back to the row before `:`");
+    // numbers are the `no.` column, not the position in a filtered list
+    app.key(Key::Char('/'));
+    for c in "repo2".chars() {
+        app.key(Key::Char(c));
+    }
+    app.key(Key::Enter);
+    assert_eq!(app.rows.len(), 6, "repo2, repo20..repo24");
+    // names sort as text: repo0, repo1, repo10..repo19, repo2, repo20 is row 14
+    app.key(Key::Char(':'));
+    for c in "14".chars() {
+        app.key(Key::Char(c));
+    }
+    assert_eq!(app.rows[app.cursor], "o/repo20", "row 14 of the full list");
+}
+
+#[test]
 fn dashboard_order_and_columns() {
     let (_t, mut app) = app_with(3);
     {

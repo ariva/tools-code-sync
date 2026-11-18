@@ -301,6 +301,16 @@ impl Entry<'_> {
         let on = if r.submodules { "on" } else { "off" };
         let mut kv = vec![
             Section("repo"),
+            // the header's two facts again, so a copied section stands on its own
+            Item(
+                "no.",
+                if self.no == 0 {
+                    dash()
+                } else {
+                    self.no.to_string()
+                },
+            ),
+            Item("name", r.name.clone()),
             Item(
                 "description",
                 Some(r.description.short.clone())

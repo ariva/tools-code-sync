@@ -132,7 +132,9 @@ fn rows_carry_the_same_numbers_for_every_repo() {
     };
     let text = info::text(e.rows());
     let has = |text: &[String], l: &str| assert!(text.iter().any(|x| x == l), "{l}\n{text:#?}");
-    has(&text, "  1.1  description     -");
+    has(&text, "  1.1  no.             1");
+    has(&text, "  1.2  name            a");
+    has(&text, "  1.3  description     -");
     has(&text, "  3.4  error           -");
     has(&text, "  4.2  remote commit   -");
     has(&text, "  6.3  on_dirty        (not decided)");

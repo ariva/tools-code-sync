@@ -113,6 +113,7 @@ dashboard
                home/end first/last; same in every list and popup)
   space        toggle sync (saved)        e       edit popup
   a / n        all on / all off (rows)    /       filter by name, nickname, group, url, text
+  :            jump to a row number (the no. column); enter stays there, esc goes back
   s / S        sync selected / sync all   f       fetch-only run
   P            push repos ahead           t       re-list GitHub groups (new repos unchecked)
   p            progress popup             H       history of runs
@@ -170,6 +171,9 @@ pub struct App {
     pub cursor: usize,
     pub search: String,
     pub searching: bool,
+    /// `:` mode: the number typed so far and the cursor before `:` (`esc` goes back to it);
+    /// the cursor follows the number while it is typed.
+    pub jump: Option<(String, usize)>,
     pub git: HashMap<String, Option<Status>>,
     pub progress: Progress,
     pub pending_dirty: Option<(String, String, Sender<OnDirty>)>,
@@ -218,6 +222,7 @@ impl App {
             cursor: 0,
             search: String::new(),
             searching: false,
+            jump: None,
             git: HashMap::new(),
             progress: Progress::default(),
             pending_dirty: None,
@@ -895,6 +900,34 @@ impl App {
             self.rebuild_rows();
             return;
         }
+        if let Some((n, from)) = &mut self.jump {
+            match k {
+                Key::Enter => self.jump = None,
+                Key::Esc => {
+                    self.cursor = *from;
+                    self.jump = None;
+                }
+                Key::Backspace => {
+                    n.pop();
+                }
+                Key::Char(c) if c.is_ascii_digit() => n.push(c),
+                _ => {}
+            }
+            // the row with that `no.` among the visible ones; a number no row has leaves the cursor
+            if let Some(no) = self
+                .jump
+                .as_ref()
+                .and_then(|(n, _)| n.parse::<usize>().ok())
+            {
+                let ws = self.ws.lock().unwrap();
+                let at = self.rows.iter().position(|p| list_no(&ws, p) == no);
+                drop(ws);
+                if let Some(i) = at {
+                    self.cursor = i;
+                }
+            }
+            return;
+        }
         if k == Key::Char('q') && self.screen() != Screen::DirtyPrompt {
             self.quit = true;
             return;
@@ -995,6 +1028,7 @@ impl App {
             Key::Char('a') => self.set_all(true),
             Key::Char('n') => self.set_all(false),
             Key::Char('/') => self.searching = true,
+            Key::Char(':') => self.jump = Some((String::new(), self.cursor)),
             Key::Enter | Key::Char('i') => self.open_detail(),
             Key::Char('s') => self.start_sync(false, None),
             Key::Char('S') => self.start_sync(true, None),
@@ -1219,6 +1253,7 @@ impl App {
     pub fn footer(&self) -> &'static str {
         match self.screen() {
             Screen::Dashboard if self.searching => "type to filter   enter keep   esc clear",
+            Screen::Dashboard if self.jump.is_some() => "type a row number   enter go   esc back",
             Screen::Dashboard => {
                 "space toggle  a all  n none  / search  enter/i detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
             }
@@ -1274,6 +1309,16 @@ impl Key {
             Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
         )
     }
+}
+
+/// A repo's row in the default `list` order: the number `info`, `set`, `sync` take and the
+/// `no.` column shows.
+pub fn list_no(ws: &Workspace, path: &str) -> usize {
+    let mut rows: Vec<&Repo> = ws.repos().collect();
+    Order::Group.sort(&mut rows);
+    rows.iter()
+        .position(|x| x.path == path)
+        .map_or(0, |i| i + 1)
 }
 
 /// Rows a page key jumps. ponytail: fixed, the reducer does not know the terminal height.

@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::app::EDIT_FIELDS;
+use super::app::{EDIT_FIELDS, list_no};
 use super::{App, clear_block};
 use crate::config::{self, State};
 use crate::info;
@@ -21,15 +21,6 @@ pub fn state_color(s: State) -> Color {
     }
 }
 
-/// A repo's row in the default `list` order: the number `info`, `set`, `sync` take.
-fn list_no(ws: &config::Workspace, path: &str) -> usize {
-    let mut rows: Vec<&config::Repo> = ws.repos().collect();
-    config::Order::Group.sort(&mut rows);
-    rows.iter()
-        .position(|x| x.path == path)
-        .map_or(0, |i| i + 1)
-}
-
 pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.ws.lock().unwrap();
     let title = format!(
@@ -37,10 +28,12 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         ws.file.display(),
         ws.repo_count(),
         ws.data.last_synced.as_deref().unwrap_or("never"),
-        if app.search.is_empty() {
-            String::new()
-        } else {
+        if !app.search.is_empty() {
             format!("  filter: {}", app.search)
+        } else if let Some((n, _)) = &app.jump {
+            format!("  go to: {n}")
+        } else {
+            String::new()
         }
     );
     let cols: Vec<&str> = app.visible_columns().collect();

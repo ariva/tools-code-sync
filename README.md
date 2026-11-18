@@ -304,7 +304,8 @@ dashboard with its dry-run setting on. Other commands ignore it.
   sections under `----- N. name -----` dividers, every row numbered
   (`4.2  remote commit`). The numbers are the same for every repo: a row with
   nothing to say prints `-`, it never disappears.
-  `1. repo`: description, nickname, url, ssh_url, path.
+  `1. repo`: no. (the row in the default `list` order, `-` for a URL outside
+  the workspace), name, description, nickname, url, ssh_url, path.
   `2. activity`: verdict, thresholds.
   `3. state`: the live `git status` (state; branch, ahead / behind, tree),
   last sync, error.
@@ -370,6 +371,7 @@ file's value from the last sync). `path`, `url` and
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
+| `:` | jump to a row by its `no.`: the cursor follows the digits as you type them (a number no visible row has leaves it); `enter` stays there, `esc` returns to the row you were on |
 | `enter` / `i` | detail popup: the same header, numbered sections and rows as `code-sync info` (`1. repo` to `7. github`); `up` / `down` scroll. Clone facts are read once when it opens; GitHub is fetched on a thread (`loading...` under `7. github` until it lands, the reason when it fails). `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
 | `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all |

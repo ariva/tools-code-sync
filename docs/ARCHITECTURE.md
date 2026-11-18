@@ -87,7 +87,7 @@ others continue.
   `list` drops `TUI_ONLY` (git status) columns, the dashboard hides `OPT_IN`
   by default. Reorder once, both follow. Both lead with `no.`: the row in the
   default (`Order::Group`) order, fixed while the dashboard is re-sorted
-  (`dashboard::list_no`, also the detail header's `#n`).
+  (`app::list_no`, also the detail header's `#n` and the `:` jump; `App::jump` keeps the cursor from before `:` so `esc` restores it).
 - **Dashboard columns** are a workspace preference: `[tui] order` and
   `[tui] columns` (visible names in display order) in the workspace file,
   written by the `C` popup, omitted while at the defaults. A column the file

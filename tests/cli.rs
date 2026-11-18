@@ -1207,10 +1207,12 @@ fn info_by_name_number_group_and_url() {
     let mut at = 0;
     for key in [
         "----- 1. repo -",
-        "  1.1  description ",
-        "  1.2  nickname ",
-        "  1.3  url ",
-        "  1.5  path ",
+        "  1.1  no.             1",
+        "  1.2  name            one",
+        "  1.3  description ",
+        "  1.4  nickname ",
+        "  1.5  url ",
+        "  1.7  path ",
         "----- 2. activity -",
         "  2.1  verdict ",
         "  2.2  thresholds      active <= 90 days, quiet <= 365 days",
