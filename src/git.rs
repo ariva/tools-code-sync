@@ -89,6 +89,8 @@ pub struct Status {
     pub staged: u32,
     pub unstaged: u32,
     pub untracked: u32,
+    /// HEAD's committer date (`%cI`), `None` in an empty repo.
+    pub committed_at: Option<String>,
 }
 
 impl Status {
@@ -160,10 +162,9 @@ pub fn parse_status(text: &str) -> Status {
 }
 
 pub fn status(dir: &Path) -> Result<Status> {
-    Ok(parse_status(&must(
-        Some(dir),
-        &["status", "-b", "--porcelain"],
-    )?))
+    let mut st = parse_status(&must(Some(dir), &["status", "-b", "--porcelain"])?);
+    st.committed_at = last_commit(dir).map(|c| c.date);
+    Ok(st)
 }
 
 /// `git submodule update --init --recursive`: every submodule checked out at the commit the
@@ -175,7 +176,7 @@ pub fn submodule_update(dir: &Path) -> Result<usize> {
         .map(|out| out.lines().filter(|l| l.contains(": checked out ")).count())
 }
 
-/// The commit HEAD points at: short hash, committer date (ISO 8601 with offset), subject.
+/// One commit (HEAD, or the upstream tip): short hash, committer date (ISO 8601 with offset), subject.
 pub struct Commit {
     pub hash: String,
     pub date: String,
@@ -183,11 +184,17 @@ pub struct Commit {
 }
 
 pub fn last_commit(dir: &Path) -> Option<Commit> {
-    let line = must(
-        Some(dir),
-        &["log", "-1", "--format=%h%x09%cI%x09%s", "HEAD"],
-    )
-    .ok()?;
+    commit_at(dir, "HEAD")
+}
+
+/// The tip of the current branch's upstream as of the last fetch; `None` without an upstream
+/// (detached HEAD, a branch never pushed).
+pub fn upstream_commit(dir: &Path) -> Option<Commit> {
+    commit_at(dir, "@{u}")
+}
+
+fn commit_at(dir: &Path, rev: &str) -> Option<Commit> {
+    let line = must(Some(dir), &["log", "-1", "--format=%h%x09%cI%x09%s", rev]).ok()?;
     let mut it = line.splitn(3, '\t');
     Some(Commit {
         hash: it.next()?.to_string(),

@@ -57,6 +57,8 @@ fn event_loop(term: &mut ratatui::DefaultTerminal, app: &mut App) -> Result<()> 
                 KeyCode::Delete => Key::Delete,
                 KeyCode::Home => Key::Home,
                 KeyCode::End => Key::End,
+                KeyCode::PageUp => Key::PageUp,
+                KeyCode::PageDown => Key::PageDown,
                 _ => Key::Other,
             });
         }
@@ -72,7 +74,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     dashboard::draw(f, app, body);
     match app.screen() {
         Screen::Dashboard => {}
-        Screen::Detail => dashboard::draw_detail(f, app, popup(body, 80, 70)),
+        Screen::Detail => dashboard::draw_detail(f, app, popup(body, 80, 90)),
         Screen::DirtyPrompt => dashboard::draw_dirty(f, app, popup(body, 70, 30)),
         Screen::Progress => progress::draw(f, app, popup(body, 90, 80)),
         Screen::History => workspaces::draw_history(f, app, popup(body, 80, 60)),

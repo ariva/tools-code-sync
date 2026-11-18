@@ -76,7 +76,7 @@ code-sync set <REPO>... [--name N] [--nickname N] [--group G] [--description TEX
 code-sync rename <REPO> <NAME>                same as `set REPO --name NAME`
 code-sync list | ls [WORD...] [--all] [--order COL] [--asc|--desc] [--full]   repos from the file, words filter; --all: every workspace, one table
 code-sync status [NAME...] [--fetch] [--uncommitted] [--behind] [--full]
-code-sync info <REPO|NO|URL>... [--fetch] [--local]   one repo in depth: entry, live state, last commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale
+code-sync info <REPO|NO|URL>... [--fetch] [--local]   one repo in depth: entry, verdict, live state, local and remote commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale
 code-sync refresh [--removed] [-y]            re-list GitHub groups: new repos, gone repos
 code-sync select | tui                        dashboard
 code-sync workspace [list | default [PATH|NAME|ID] | default --clear | renumber | rename OLD NEW]   no subcommand = list; `activate` / `switch` = `default`
@@ -254,8 +254,12 @@ dashboard with its dry-run setting on. Other commands ignore it.
   the tool's (comments survive otherwise), rewrites every registered
   workspace file (keys added since, such as `submodules`, appear with their
   defaults), then writes the completion scripts. Safe to rerun.
-- `ls` (`list`): the workspace file as a table, file order; no git, no
-  network. `--json` gives the same fields as objects.
+- `ls` (`list`): the workspace file as a table, file order; no network.
+  `--json` gives the same fields as objects. `local commit` is when HEAD was
+  committed, to the minute: read from the clone when there is one (`git log
+  -1`, the only git `list` runs), else what `sync` or `add` from a folder
+  recorded in the file (`committed_at`); `-` when neither knows.
+  `--order commit` sorts by the file's value.
 - `set`: `--name` renames a repo (`refresh` matches listed repos by URL, so
   the new name sticks), `--nickname` gives it a second handle, `--group`
   labels it (`set alpha beta gamma --group adobe` takes several repos;
@@ -296,12 +300,26 @@ dashboard with its dry-run setting on. Other commands ignore it.
   a name, nickname, path, group label (every repo in it), a number (the row
   in the default `list` order) or a URL / `owner/repo`; a URL the file does
   not hold is looked up on GitHub only and marked `not in workspace`. Each
-  repo prints its entry (workspace, number, group, url, path, sync, auth, on_dirty), the
-  live `git status` (state, branch, ahead / behind, tree), the last sync, and
-  from the clone: last commit (short hash, date, subject), commits in total /
-  in the last `active_days` / authors, first commit and age, local and remote
-  branch counts, `git submodule status` summed up (`on: 3, 1 not initialized`).
-  Then the activity verdict: `active` when the last push is within
+  repo prints a header (name, number, workspace, group) and seven numbered
+  sections under `----- N. name -----` dividers, every row numbered
+  (`4.2  remote commit`). The numbers are the same for every repo: a row with
+  nothing to say prints `-`, it never disappears.
+  `1. repo`: description, nickname, url, ssh_url, path.
+  `2. activity`: verdict, thresholds.
+  `3. state`: the live `git status` (state; branch, ahead / behind, tree),
+  last sync, error.
+  `4. commits`: local commit (HEAD: short hash, date and time, age, subject),
+  remote commit (the same for the tip of the branch's upstream as of the last
+  fetch, so `--fetch` makes it current; `-` without an upstream), first commit
+  and age, commits in total / in the last `active_days` / authors.
+  `5. structure`: local and remote branch counts, default branch,
+  `git submodule status` summed up (`on: 3, 1 not initialized`), flags
+  (`archived`, `fork`, else `normal repo`).
+  `6. settings`: sync, auth, on_dirty.
+  `7. github`: the counts below, or one line saying why there are none
+  (`not fetched` with `--local` or another host, the error). A URL outside
+  the workspace prints sections 1, 2 and 7.
+  The verdict: `active` when the last push is within
   `active_days` (90), `quiet` within `quiet_days` (365), else `stale`;
   `archived` wins. The two numbers come from `[defaults.activity]` in the
   settings, the workspace file, or the repo (`set --active-days`). Unless
@@ -337,18 +355,22 @@ dashboard with its dry-run setting on. Other commands ignore it.
 `code-sync` with no command (or `select`, `tui`). One row per repo, in the
 same order as `list` (grouped repos first, by group then name; ungrouped
 after). Columns come in the same order as `list` (one shared list in
-`config::COLUMNS`): sync flag, group, name, nickname, then the git-only
+`config::COLUMNS`): `no.` (the row's number in the default `list` order, the
+one `info` / `set` / `sync` take, so it stays put when you re-sort with `C`),
+sync flag, group, name, nickname, then the git-only
 branch, ahead/behind, local changes (`+staged ~unstaged ?untracked`),
-commit, `on_dirty`, then state, tree and last synced. `path`, `url` and
+commit, `on_dirty`, then state, tree, last synced and local commit (when
+HEAD was committed, to the minute: from the clone's `git status` pass, else the
+file's value from the last sync). `path`, `url` and
 `description` are off until you turn them on with `C`.
 
 | key | action |
 |---|---|
-| `↑` `↓` | move |
+| `↑` `↓` | move; `pgup` / `pgdn` ten rows, `home` / `end` first / last row (the same in every popup list and scroll) |
 | `space` | toggle sync for this repo (saved at once) |
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
-| `enter` / `i` | detail popup: the same header and rows as `code-sync info` (entry with auth / on_dirty, live state, last commit, commits / authors, first commit, branches, submodule status, activity verdict, GitHub counts). Clone facts are read once when it opens; GitHub is fetched on a thread (`github  loading...` until it lands, the reason when it fails). `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
+| `enter` / `i` | detail popup: the same header, numbered sections and rows as `code-sync info` (`1. repo` to `7. github`); `up` / `down` scroll. Clone facts are read once when it opens; GitHub is fetched on a thread (`loading...` under `7. github` until it lands, the reason when it fails). `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
 | `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all |
 | `f` | fetch-only run |
@@ -452,6 +474,7 @@ dashboard's `C` popup was used. Same keys in JSON:
           "pushed_at": "2026-10-09T22:11:00Z",
           "updated_at": "2026-10-10T14:05:12Z",
           "update_hash": "1fa8ee6c…",
+          "committed_at": "2026-10-09T18:20:00+02:00",
           "state": "up-to-date",
           "description": { "short": "Process state monitor", "long": "" }
         }
@@ -535,7 +558,7 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (46 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (48 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text

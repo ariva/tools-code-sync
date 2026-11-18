@@ -378,6 +378,10 @@ pub struct Repo {
     pub updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_hash: Option<String>,
+    /// Committer date of HEAD (`git log -1 %cI`) as of the last sync or `add` from a folder:
+    /// the `local commit` column of `list`, no git needed to show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_at: Option<String>,
     #[serde(default)]
     pub state: State,
     /// Working tree at the last sync: uncommitted changes (staged, unstaged or untracked).
@@ -417,6 +421,7 @@ impl Repo {
             pushed_at: None,
             updated_at: None,
             update_hash: None,
+            committed_at: None,
             state: State::New,
             dirty: false,
             error: None,
@@ -469,18 +474,20 @@ pub enum Order {
     Nickname,
     State,
     Synced,
+    Commit,
     Path,
     Url,
     File,
 }
 
 impl Order {
-    pub const ALL: [Order; 8] = [
+    pub const ALL: [Order; 9] = [
         Order::Group,
         Order::Name,
         Order::Nickname,
         Order::State,
         Order::Synced,
+        Order::Commit,
         Order::Path,
         Order::Url,
         Order::File,
@@ -492,6 +499,7 @@ impl Order {
             Order::Nickname => "nickname",
             Order::State => "state",
             Order::Synced => "synced",
+            Order::Commit => "commit",
             Order::Path => "path",
             Order::Url => "url",
             Order::File => "file",
@@ -512,6 +520,7 @@ impl Order {
             Order::Nickname => r.nickname.as_deref().unwrap_or("").to_lowercase(),
             Order::State => r.state.name().to_string(),
             Order::Synced => r.updated_at.clone().unwrap_or_default(),
+            Order::Commit => r.committed_at.clone().unwrap_or_default(),
             Order::Path => r.path.to_lowercase(),
             Order::Url => r.url.to_lowercase(),
             Order::File => String::new(),
@@ -522,7 +531,7 @@ impl Order {
 /// Column order shared by `list` and the dashboard: change it here and both follow. `list`
 /// prints every column it can fill from the file (`TUI_ONLY` ones need `git status`); the
 /// dashboard shows all but `OPT_IN` until `C` changes it.
-pub const COLUMNS: [&str; 14] = [
+pub const COLUMNS: [&str; 15] = [
     "group",
     "name",
     "nickname",
@@ -534,6 +543,7 @@ pub const COLUMNS: [&str; 14] = [
     "state",
     "tree",
     "synced",
+    "commit",
     "path",
     "url",
     "description",
@@ -545,8 +555,14 @@ pub const OPT_IN: [&str; 3] = ["path", "url", "description"];
 pub fn column_label(c: &str) -> &str {
     match c {
         "synced" => "last synced",
+        "commit" => "local commit",
         c => c,
     }
+}
+
+/// `2026-10-10 14:05`: an ISO stamp cut to the minute.
+pub fn minute(iso: &str) -> String {
+    iso[..iso.len().min(16)].replace('T', " ")
 }
 
 /// A column's value from the file alone (`-` when unset); `TUI_ONLY` git columns give `""`.
@@ -561,6 +577,7 @@ pub fn cell(r: &Repo, c: &str) -> String {
             (true, false) => "clean".into(),
         },
         "synced" => dash(&r.updated_at),
+        "commit" => r.committed_at.as_deref().map(minute).unwrap_or("-".into()),
         "group" => dash(&r.group),
         "name" => r.name.clone(),
         "nickname" => dash(&r.nickname),

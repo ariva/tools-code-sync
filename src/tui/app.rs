@@ -105,11 +105,12 @@ pub const SETTINGS: [&str; 6] = [
 
 /// Every dashboard column, in the shared `config::COLUMNS` order (the `C` popup lists them so
 /// when nothing is saved).
-pub const COLUMNS: [&str; 14] = config::COLUMNS;
+pub const COLUMNS: [&str; 15] = config::COLUMNS;
 /// `?` popup text. Keep it in step with the README's dashboard table.
 pub const HELP: &str = "\
 dashboard
-  up/down      move                       enter   detail popup (also i)
+  up/down      move (pgup/pgdn page,      enter   detail popup (also i)
+               home/end first/last; same in every list and popup)
   space        toggle sync (saved)        e       edit popup
   a / n        all on / all off (rows)    /       filter by name, nickname, group, url, text
   s / S        sync selected / sync all   f       fetch-only run
@@ -120,10 +121,11 @@ dashboard
   q            quit (a running sync finishes its current repos)
 
 detail (enter / i)
+  up/down  scroll
   d  cycle on_dirty     u  cycle auth     m  toggle submodules     o  open folder     e  edit     esc  back
 
 edit (e)
-  up/down pick a field, enter to type, enter saves, esc cancels
+  up/down (pgup/pgdn, home/end) pick a field, enter to type, enter saves, esc cancels
   left/right, ctrl+left/right by word, home/end, delete, backspace
   empty clears group / nickname / branch / description; name stays
   path renames the folder on disk (like `move`); url must be host/owner/repo
@@ -175,6 +177,8 @@ pub struct App {
     pub ws_cursor: usize,
     /// First visible line of the help popup.
     pub help_scroll: u16,
+    /// Lines the detail popup is scrolled down (`up` / `down`); 0 when it opens.
+    pub detail_scroll: u16,
     pub settings_cursor: usize,
     /// Dashboard sort order (`[tui] order` in the workspace file).
     pub order: Order,
@@ -220,6 +224,7 @@ impl App {
             history: vec![],
             ws_cursor: 0,
             help_scroll: 0,
+            detail_scroll: 0,
             settings_cursor: 0,
             order: Order::Group,
             columns: vec![],
@@ -297,13 +302,20 @@ impl App {
         self.columns = shown
             .iter()
             .filter_map(|s| COLUMNS.iter().find(|c| c == &s).map(|c| (*c, true)))
-            .chain(
-                COLUMNS
-                    .iter()
-                    .filter(|c| !shown.contains(c))
-                    .map(|c| (*c, false)),
-            )
             .collect();
+        // a column the file does not name (hidden, or newer than the file) sits where the
+        // shared list puts it: after the nearest listed column before it, not at the end
+        for (i, c) in COLUMNS.iter().enumerate() {
+            if self.columns.iter().any(|(x, _)| x == c) {
+                continue;
+            }
+            let at = COLUMNS[..i]
+                .iter()
+                .rev()
+                .find_map(|p| self.columns.iter().position(|(x, _)| x == p))
+                .map_or(0, |p| p + 1);
+            self.columns.insert(at, (c, false));
+        }
     }
 
     pub fn visible_columns(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -486,6 +498,7 @@ impl App {
         self.facts = crate::git::is_repo(&dir).then(|| crate::info::local(&dir, act));
         self.github = None;
         self.github_loading = false;
+        self.detail_scroll = 0;
         // GitHub on a thread: the popup opens at once and the counts land when they come
         if let Some(t) = crate::github::parse_url(&r.url)
             .ok()
@@ -890,6 +903,11 @@ impl App {
             Screen::Dashboard => self.key_dashboard(k),
             Screen::Detail => match k {
                 Key::Esc | Key::Enter => self.pop(),
+                // ponytail: capped at the rows `info` has (about 50), not the wrapped height;
+                // measure the paragraph if a long description needs more
+                k if k.moves() => {
+                    self.detail_scroll = step(self.detail_scroll as usize, 61, k) as u16
+                }
                 Key::Char('d') => self.edit_repo(|r| {
                     r.on_dirty = Some(match r.on_dirty {
                         None | Some(OnDirty::Skip) => OnDirty::Fetch,
@@ -919,8 +937,7 @@ impl App {
             },
             Screen::Edit => match k {
                 Key::Esc => self.pop(),
-                Key::Up => self.edit_cursor = self.edit_cursor.saturating_sub(1),
-                Key::Down => self.edit_cursor = (self.edit_cursor + 1).min(EDIT_FIELDS.len() - 1),
+                k if k.moves() => self.edit_cursor = step(self.edit_cursor, EDIT_FIELDS.len(), k),
                 Key::Enter => {
                     if let Some(r) = self.current_repo() {
                         let v = Self::edit_value(&r, EDIT_FIELDS[self.edit_cursor]);
@@ -962,9 +979,9 @@ impl App {
             }
             Screen::Help => match k {
                 Key::Esc | Key::Char('?') | Key::Char('h') => self.pop(),
-                Key::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
-                Key::Down => {
-                    self.help_scroll = (self.help_scroll + 1).min(HELP.lines().count() as u16 - 1)
+                k if k.moves() => {
+                    self.help_scroll =
+                        step(self.help_scroll as usize, HELP.lines().count(), k) as u16
                 }
                 _ => {}
             },
@@ -973,8 +990,7 @@ impl App {
 
     fn key_dashboard(&mut self, k: Key) {
         match k {
-            Key::Up => self.cursor = self.cursor.saturating_sub(1),
-            Key::Down => self.cursor = (self.cursor + 1).min(self.rows.len().saturating_sub(1)),
+            k if k.moves() => self.cursor = step(self.cursor, self.rows.len(), k),
             Key::Char(' ') => self.edit_repo(|r| r.sync = !r.sync),
             Key::Char('a') => self.set_all(true),
             Key::Char('n') => self.set_all(false),
@@ -1019,10 +1035,8 @@ impl App {
         let screen = self.screen();
         match (screen, k) {
             (_, Key::Esc) => self.pop(),
-            (Screen::Workspaces, Key::Up) => self.ws_cursor = self.ws_cursor.saturating_sub(1),
-            (Screen::Workspaces, Key::Down) => {
-                self.ws_cursor =
-                    (self.ws_cursor + 1).min(self.global.workspaces.len().saturating_sub(1))
+            (Screen::Workspaces, k) if k.moves() => {
+                self.ws_cursor = step(self.ws_cursor, self.global.workspaces.len(), k)
             }
             (Screen::Workspaces, Key::Enter) => self.switch_workspace(),
             (Screen::Workspaces, Key::Char('d')) => {
@@ -1034,17 +1048,14 @@ impl App {
                     };
                 }
             }
-            (Screen::Settings, Key::Up) => {
-                self.settings_cursor = self.settings_cursor.saturating_sub(1)
-            }
-            (Screen::Settings, Key::Down) => {
-                self.settings_cursor = (self.settings_cursor + 1).min(SETTINGS.len() - 1)
+            (Screen::Settings, k) if k.moves() => {
+                self.settings_cursor = step(self.settings_cursor, SETTINGS.len(), k)
             }
             (Screen::Settings, Key::Enter | Key::Right | Key::Char(' ')) => self.cycle_setting(1),
             (Screen::Settings, Key::Left) => self.cycle_setting(-1),
-            (Screen::Columns, Key::Up) => self.col_cursor = self.col_cursor.saturating_sub(1),
-            (Screen::Columns, Key::Down) => {
-                self.col_cursor = (self.col_cursor + 1).min(self.columns.len())
+            // row 0 is the sort order, then one row per column
+            (Screen::Columns, k) if k.moves() => {
+                self.col_cursor = step(self.col_cursor, self.columns.len() + 1, k)
             }
             (Screen::Columns, Key::Enter | Key::Right | Key::Char(' ')) => self.edit_columns(1),
             (Screen::Columns, Key::Left) => self.edit_columns(-1),
@@ -1211,7 +1222,9 @@ impl App {
             Screen::Dashboard => {
                 "space toggle  a all  n none  / search  enter/i detail  s sync  S sync all  f fetch-only  P push  t relist  p progress  H history  w workspaces  o settings  C columns  e edit  ? help  q quit"
             }
-            Screen::Detail => "d on_dirty  u auth  m submodules  o open folder  e edit  esc back",
+            Screen::Detail => {
+                "up/down scroll  d on_dirty  u auth  m submodules  o open folder  e edit  esc back"
+            }
             Screen::Edit if self.edit_buf.is_some() => {
                 "type  left/right  ctrl+left/right word  home/end  enter save  esc cancel"
             }
@@ -1245,10 +1258,40 @@ pub enum Key {
     Delete,
     Home,
     End,
+    PageUp,
+    PageDown,
     /// ctrl+left / ctrl+right
     WordLeft,
     WordRight,
     Other,
+}
+
+impl Key {
+    /// A key `step` moves a cursor with.
+    pub fn moves(self) -> bool {
+        matches!(
+            self,
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
+        )
+    }
+}
+
+/// Rows a page key jumps. ponytail: fixed, the reducer does not know the terminal height.
+const PAGE: usize = 10;
+
+/// `cur` after a movement key over `len` items (`cur` itself for any other key, or no items).
+pub fn step(cur: usize, len: usize, k: Key) -> usize {
+    let last = len.saturating_sub(1);
+    match k {
+        Key::Up => cur.saturating_sub(1),
+        Key::Down => cur + 1,
+        Key::PageUp => cur.saturating_sub(PAGE),
+        Key::PageDown => cur + PAGE,
+        Key::Home => 0,
+        Key::End => last,
+        _ => cur,
+    }
+    .min(last)
 }
 
 fn open_path(dir: &Path) {

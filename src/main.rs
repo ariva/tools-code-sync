@@ -407,7 +407,7 @@ enum Cmd {
         #[arg(long)]
         full: bool,
     },
-    /// One repo in depth: entry, live git state, last commit, commits / authors / age, branches, submodules, GitHub counts, activity verdict
+    /// One repo in depth: entry, verdict, live git state, local and remote commit, commits / authors / age, branches, submodules, GitHub counts, activity verdict
     #[command(short_flag = 'i')]
     Info {
         /// Repo by name, nickname, path, group, number (row in `list`), or a URL / owner/repo (GitHub only when not in the workspace)
@@ -1432,13 +1432,13 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             }
             // words filter across workspaces: the workspace's name and id count as well
             let ids = config::registry_ids(&global);
-            let mut rows: Vec<(&str, &Repo)> = vec![];
+            let mut rows: Vec<(&str, &Workspace, &Repo)> = vec![];
             for ((name, ws), id) in loaded.iter().zip(&ids) {
                 let mine = list_rows(ws, &names, order, desc, &[name, id]);
                 if cli.json {
                     blocks.push(list_block(ws, &mine));
                 }
-                rows.extend(mine.into_iter().map(|r| (name.as_str(), r)));
+                rows.extend(mine.into_iter().map(|r| (name.as_str(), ws, r)));
             }
             if cli.json {
                 jdata(blocks);
@@ -2242,6 +2242,7 @@ fn init_dir(ws: &mut Workspace, dir: &Path, depth: usize) -> Result<Vec<String>>
             }
         }
         r.update_hash = git::head(&p).ok();
+        r.committed_at = git::last_commit(&p).map(|c| c.date);
         r.updated_at = Some(code_sync::now());
         r.state = if st.dirty() {
             State::Dirty
@@ -2460,9 +2461,9 @@ fn info_targets(ws: &Workspace, words: &[String]) -> Result<(Vec<String>, Vec<gi
     Ok((paths, remote))
 }
 
-fn say_rows(rows: &[(&str, String)]) {
-    for (k, v) in rows {
-        say!("  {k:<15} {v}");
+fn say_rows(rows: Vec<info::Row>) {
+    for line in info::text(rows) {
+        say!("{line}");
     }
 }
 
@@ -2554,7 +2555,7 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             act,
         };
         say!("{}", e.header());
-        say_rows(&e.rows());
+        say_rows(e.rows());
     }
     for t in &remote {
         let name = t.repo.clone().unwrap_or_default();
@@ -2563,7 +2564,6 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             github::repo_counts(&mut g, &t.owner, act.active_days, token.as_deref());
             g
         })?;
-        let verdict = info::verdict_line(g.archived, g.pushed_at.as_deref(), g.recent, act);
         if json_mode() {
             jpush(
                 "repos",
@@ -2580,39 +2580,33 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             say!();
         }
         first = false;
+        // the same rows and numbers as a workspace repo, minus what only a clone or an
+        // entry has (state, commits, structure, settings)
+        let mut r = Repo::new(&g.name, &g.html_url, "");
+        r.description.short = g.description.clone().unwrap_or_default();
+        r.default_branch = g.default_branch.clone();
+        r.pushed_at = g.pushed_at.clone();
+        (r.archived, r.fork) = (g.archived, g.fork);
         say!(
-            "{}  not in workspace {}",
+            "{}  not in workspace {}{}",
             g.name,
-            config::registry_name(&ws.file)
+            config::registry_name(&ws.file),
+            if g.fork { "  (fork)" } else { "" }
         );
-        let mut kv: Vec<(&str, String)> = vec![
-            ("url", g.html_url.clone()),
-            (
-                "default branch",
-                g.default_branch.clone().unwrap_or("-".into()),
-            ),
-            (
-                "flags",
-                match (g.archived, g.fork) {
-                    (true, true) => "archived, fork".into(),
-                    (true, false) => "archived".into(),
-                    (false, true) => "fork".into(),
-                    _ => "-".into(),
-                },
-            ),
-            (
-                "activity",
-                format!(
-                    "{verdict}  (active <= {} days, quiet <= {} days)",
-                    act.active_days, act.quiet_days
-                ),
-            ),
-        ];
-        kv.extend(info::github_rows(&g));
-        say_rows(&kv);
-        if let Some(d) = g.description.as_deref().filter(|d| !d.is_empty()) {
-            say!("  {d}");
-        }
+        let g = Ok(g);
+        let e = info::Entry {
+            r: &r,
+            no: 0,
+            workspace: "",
+            dir: Path::new(""),
+            cloned: false,
+            status: None,
+            facts: None,
+            github: Some(&g),
+            github_loading: false,
+            act,
+        };
+        say_rows(info::only(e.rows(), &["repo", "activity", "github"]));
     }
     Ok(())
 }
@@ -3164,7 +3158,7 @@ fn list_ws(
     if rows.is_empty() && !names.is_empty() {
         say!("no repo matches {:?}", names.join(" "));
     } else {
-        let rows: Vec<(&str, &Repo)> = rows.into_iter().map(|r| ("", r)).collect();
+        let rows: Vec<(&str, &Workspace, &Repo)> = rows.into_iter().map(|r| ("", ws, r)).collect();
         print_table(&rows, full, false);
     }
     Ok(serde_json::Value::Null)
@@ -3176,7 +3170,7 @@ fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "group": r.group, "name": r.name, "nickname": r.nickname, "submodules": r.submodules, "path": r.path, "url": r.url, "description": r.description.short})
+            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "last_commit": committed_at(ws, r), "group": r.group, "name": r.name, "nickname": r.nickname, "submodules": r.submodules, "path": r.path, "url": r.url, "description": r.description.short})
         })
         .collect();
     serde_json::json!({
@@ -3220,32 +3214,59 @@ fn list_rows<'a>(
     rows
 }
 
+/// HEAD's committer date: the clone's when there is one, else what the file recorded at the
+/// last sync (`-` is the caller's).
+fn committed_at(ws: &Workspace, r: &Repo) -> Option<String> {
+    let dir = ws.repo_dir(r);
+    if git::is_repo(&dir) {
+        git::last_commit(&dir).map(|c| c.date)
+    } else {
+        r.committed_at.clone()
+    }
+}
+
 /// The `list` table: `no.`, `sync` (yes / no), then (with `with_ws`) the workspace, then the
 /// shared columns.
-fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
+fn print_table(rows: &[(&str, &Workspace, &Repo)], full: bool, with_ws: bool) {
     let cols: Vec<&str> = config::COLUMNS
         .iter()
         .copied()
         .filter(|c| !config::TUI_ONLY.contains(c) && (*c != "description" || full))
         .collect();
     let ws_width = if with_ws {
-        rows.iter().map(|(w, _)| w.len()).max().unwrap_or(0).max(9)
+        rows.iter()
+            .map(|(w, _, _)| w.len())
+            .max()
+            .unwrap_or(0)
+            .max(9)
     } else {
         0
     };
+    let cells: Vec<Vec<String>> = rows
+        .iter()
+        .map(|(_, ws, r)| {
+            cols.iter()
+                .map(|c| match *c {
+                    "commit" => committed_at(ws, r)
+                        .as_deref()
+                        .map(config::minute)
+                        .unwrap_or("-".into()),
+                    _ => config::cell(r, c),
+                })
+                .collect()
+        })
+        .collect();
     let widths: Vec<usize> = cols
         .iter()
-        .map(|c| {
+        .enumerate()
+        .map(|(i, c)| {
             let min = match *c {
                 "state" => 12,
                 "synced" => 20,
+                "commit" => 16,
                 _ => config::column_label(c).len(),
             };
-            rows.iter()
-                .map(|(_, r)| config::cell(r, c).len())
-                .max()
-                .unwrap_or(0)
-                .max(min)
+            cells.iter().map(|v| v[i].len()).max().unwrap_or(0).max(min)
         })
         .collect();
     let line = |no: String, sync: &str, ws: &str, cells: Vec<String>| {
@@ -3269,14 +3290,14 @@ fn print_table(rows: &[(&str, &Repo)], full: bool, with_ws: bool) {
                 .collect()
         )
     );
-    for (i, (ws, r)) in rows.iter().enumerate() {
+    for (i, ((ws, _, r), cells)) in rows.iter().zip(cells).enumerate() {
         say!(
             "{}",
             line(
                 (i + 1).to_string(),
                 if r.sync { "yes" } else { "no" },
                 ws,
-                cols.iter().map(|c| config::cell(r, c)).collect()
+                cells
             )
         );
     }

@@ -42,6 +42,7 @@ fn print_dashboard() {
             staged: 1,
             unstaged: 0,
             untracked: 2,
+            committed_at: None,
         }),
     });
     app.handle(Msg::Status {

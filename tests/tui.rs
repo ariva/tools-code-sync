@@ -251,6 +251,7 @@ fn every_screen_renders_headless() {
             staged: 0,
             unstaged: 2,
             untracked: 0,
+            committed_at: None,
         }),
     });
     app.handle(Msg::Sync(SyncEvent::Done {
@@ -313,6 +314,58 @@ fn every_screen_renders_headless() {
         reply: rtx,
     });
     assert!(shot(&app).contains("uncommitted changes"));
+}
+
+#[test]
+fn columns_missing_from_the_file_sit_at_their_shared_list_place() {
+    let (_t, mut app) = app_with(1);
+    {
+        let mut ws = app.ws.lock().unwrap();
+        // a file written before `commit` existed, with `synced` moved to the front
+        ws.data.tui.columns = ["state", "synced", "name", "path"]
+            .map(String::from)
+            .to_vec();
+        ws.save().unwrap();
+    }
+    app.reload();
+    let names: Vec<&str> = app.columns.iter().map(|(c, _)| *c).collect();
+    let pos = |c: &str| names.iter().position(|x| *x == c).unwrap();
+    assert_eq!(pos("commit"), pos("synced") + 1, "{names:?}");
+    assert!(!app.columns[pos("commit")].1, "hidden until toggled on");
+    assert_eq!(
+        pos("group"),
+        0,
+        "nothing listed before it in the shared list"
+    );
+}
+
+#[test]
+fn page_and_home_end_keys_move_every_cursor() {
+    let (_t, mut app) = app_with(25);
+    app.key(Key::PageDown);
+    assert_eq!(app.cursor, 10);
+    app.key(Key::End);
+    assert_eq!(app.cursor, 24);
+    app.key(Key::PageDown);
+    assert_eq!(app.cursor, 24, "stays on the last row");
+    app.key(Key::PageUp);
+    assert_eq!(app.cursor, 14);
+    app.key(Key::Home);
+    assert_eq!(app.cursor, 0);
+    app.key(Key::PageUp);
+    assert_eq!(app.cursor, 0);
+    // columns popup: row 0 is the order, the last row the last column
+    app.key(Key::Char('C'));
+    app.key(Key::End);
+    assert_eq!(app.col_cursor, COLUMNS.len());
+    app.key(Key::Home);
+    assert_eq!(app.col_cursor, 0);
+    app.key(Key::Esc);
+    // an empty dashboard does not panic
+    let (_t2, mut empty) = app_with(0);
+    empty.key(Key::End);
+    empty.key(Key::PageDown);
+    assert_eq!(empty.cursor, 0);
 }
 
 #[test]

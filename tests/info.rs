@@ -1,6 +1,6 @@
 //! `info`: facts from a clone, the activity verdict, GitHub `Link` paging.
 mod common;
-use code_sync::config::Activity;
+use code_sync::config::{Activity, Repo};
 use code_sync::{git, github, info};
 use common::*;
 
@@ -78,6 +78,19 @@ fn facts_from_a_clone() {
     assert_eq!(f.recent, Some(2));
     assert_eq!(f.last_subject.as_deref(), Some("b.txt"));
     assert_eq!((f.branches_local, f.branches_remote), (1, 2));
+    assert_eq!(f.remote_subject.as_deref(), Some("b.txt"), "level");
+
+    // upstream moves: the remote commit follows after a fetch, the local one stays
+    commit(&up, "d.txt", "four");
+    git(&up, &["push", "-q"]);
+    git::fetch(&dest).unwrap();
+    let f = info::local(&dest, Activity::default());
+    assert_eq!(f.last_subject.as_deref(), Some("b.txt"));
+    assert_eq!(f.remote_subject.as_deref(), Some("d.txt"));
+    assert_ne!(f.remote_hash, f.last_hash);
+    // no upstream (detached HEAD): none
+    git(&dest, &["checkout", "-q", "--detach"]);
+    assert!(git::upstream_commit(&dest).is_none());
 
     // not a clone: nothing, no panic
     let empty = tmp.path().join("plain");
@@ -99,4 +112,52 @@ fn github_last_page() {
         None
     );
     assert_eq!(github::last_page(""), None);
+}
+
+#[test]
+fn rows_carry_the_same_numbers_for_every_repo() {
+    // nothing known (not cloned, no GitHub): every row still prints, so `4.2` stays `4.2`
+    let r = Repo::new("a", "https://github.com/o/a", "o/a");
+    let mut e = info::Entry {
+        r: &r,
+        no: 1,
+        workspace: "ws",
+        dir: std::path::Path::new("/x/a"),
+        cloned: false,
+        status: None,
+        facts: None,
+        github: None,
+        github_loading: false,
+        act: Activity::default(),
+    };
+    let text = info::text(e.rows());
+    let has = |text: &[String], l: &str| assert!(text.iter().any(|x| x == l), "{l}\n{text:#?}");
+    has(&text, "  1.1  description     -");
+    has(&text, "  3.4  error           -");
+    has(&text, "  4.2  remote commit   -");
+    has(&text, "  6.3  on_dirty        (not decided)");
+    has(&text, "       not fetched");
+    let div = text.iter().find(|l| l.contains("4. commits")).unwrap();
+    assert!(
+        div.starts_with("----- 4. commits ---") && div.len() == 62,
+        "{div}"
+    );
+    assert_eq!(text[0], "", "a blank line before every divider");
+
+    let g = Ok(github::RepoInfo {
+        stargazers_count: 7,
+        ..Default::default()
+    });
+    e.github = Some(&g);
+    let text = info::text(e.rows());
+    has(&text, "  7.1  stars           7");
+    has(&text, "  7.10 license         -");
+    // a URL outside the workspace: fewer sections, the numbers they have everywhere
+    let text = info::text(info::only(e.rows(), &["repo", "activity", "github"]));
+    has(
+        &text,
+        "  2.2  thresholds      active <= 90 days, quiet <= 365 days",
+    );
+    has(&text, "  7.1  stars           7");
+    assert!(!text.iter().any(|l| l.contains("state")), "{text:#?}");
 }

@@ -1,7 +1,7 @@
 //! What `info` (and the dashboard's detail popup) says about one repo beyond the workspace
 //! entry: facts from the clone (`git`), the activity verdict, and time arithmetic.
 
-use crate::config::{Activity, Repo};
+use crate::config::{self, Activity, Repo};
 use crate::git;
 use crate::github::RepoInfo;
 use crate::sync;
@@ -14,6 +14,10 @@ pub struct Local {
     pub last_hash: Option<String>,
     pub last_date: Option<String>,
     pub last_subject: Option<String>,
+    /// Tip of the current branch's upstream as of the last fetch.
+    pub remote_hash: Option<String>,
+    pub remote_date: Option<String>,
+    pub remote_subject: Option<String>,
     pub commits: Option<usize>,
     /// Commits in the last `Activity::active_days`.
     pub recent: Option<usize>,
@@ -26,11 +30,15 @@ pub struct Local {
 
 pub fn local(dir: &Path, act: Activity) -> Local {
     let c = git::last_commit(dir);
+    let u = git::upstream_commit(dir);
     let (branches_local, branches_remote) = git::branch_counts(dir);
     Local {
         last_hash: c.as_ref().map(|c| c.hash.clone()),
         last_date: c.as_ref().map(|c| c.date.clone()),
         last_subject: c.map(|c| c.subject),
+        remote_hash: u.as_ref().map(|c| c.hash.clone()),
+        remote_date: u.as_ref().map(|c| c.date.clone()),
+        remote_subject: u.map(|c| c.subject),
         commits: git::commit_count(dir, None),
         recent: git::commit_count(dir, Some(act.active_days)),
         authors: git::author_count(dir),
@@ -41,8 +49,82 @@ pub fn local(dir: &Path, act: Activity) -> Local {
     }
 }
 
+/// One line of `info` and the detail popup.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    /// A group header, one of `SECTIONS`.
+    Section(&'static str),
+    Item(&'static str, String),
+    /// Unnumbered text under a header (`loading...`, why GitHub gave nothing).
+    Note(String),
+}
+
+/// The groups in reading order. A section's number is its place here, so it is the same for
+/// a repo that shows only some of them.
+pub const SECTIONS: [&str; 7] = [
+    "repo",
+    "activity",
+    "state",
+    "commits",
+    "structure",
+    "settings",
+    "github",
+];
+
+/// Rows with their numbers: `2.` for a section, `2.1` for its rows, empty for a note.
+pub fn numbered(rows: Vec<Row>) -> Vec<(String, Row)> {
+    let (mut sec, mut item) = (0, 0);
+    rows.into_iter()
+        .map(|row| {
+            let no = match &row {
+                Row::Section(name) => {
+                    sec = SECTIONS.iter().position(|s| s == name).map_or(0, |i| i + 1);
+                    item = 0;
+                    format!("{sec}.")
+                }
+                Row::Item(..) => {
+                    item += 1;
+                    format!("{sec}.{item}")
+                }
+                Row::Note(_) => String::new(),
+            };
+            (no, row)
+        })
+        .collect()
+}
+
+/// `----- 4. commits -----...`, 62 wide.
+pub fn divider(no: &str, name: &str) -> String {
+    format!("{:-<62}", format!("----- {no} {name} "))
+}
+
+/// The lines `info` prints: a blank line and a divider per section, `  4.2  remote commit   ...`.
+pub fn text(rows: Vec<Row>) -> Vec<String> {
+    numbered(rows)
+        .into_iter()
+        .flat_map(|(no, row)| match row {
+            Row::Section(name) => vec![String::new(), divider(&no, name)],
+            Row::Item(k, v) => vec![format!("  {no:<4} {k:<15} {v}")],
+            Row::Note(t) => vec![format!("       {t}")],
+        })
+        .collect()
+}
+
+/// Only the named sections (a URL outside the workspace has no state, commits or settings).
+pub fn only(rows: Vec<Row>, sections: &[&str]) -> Vec<Row> {
+    let mut keep = false;
+    rows.into_iter()
+        .filter(|row| {
+            if let Row::Section(name) = row {
+                keep = sections.contains(name);
+            }
+            keep
+        })
+        .collect()
+}
+
 /// The GitHub block of `info` and the detail popup, one `(label, value)` per row.
-pub fn github_rows(g: &RepoInfo) -> Vec<(&'static str, String)> {
+fn github_rows(g: &RepoInfo) -> Vec<(&'static str, String)> {
     let n = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or("-".into());
     vec![
         ("stars", g.stargazers_count.to_string()),
@@ -103,11 +185,20 @@ pub fn span(days: i64) -> String {
 
 /// `2026-10-30 (12 days ago)` for an instant, `-` for none.
 pub fn when(iso: Option<&str>) -> String {
+    stamp(iso, |s| s[..s.len().min(10)].to_string())
+}
+
+/// `2026-10-30 14:05 (12 days ago)`: `when` to the minute.
+pub fn when_minute(iso: Option<&str>) -> String {
+    stamp(iso, config::minute)
+}
+
+fn stamp(iso: Option<&str>, cut: fn(&str) -> String) -> String {
     match iso {
         None => "-".into(),
         Some(s) => match days_since(s) {
-            Some(0) => format!("{} (today)", &s[..s.len().min(10)]),
-            Some(d) => format!("{} ({} ago)", &s[..s.len().min(10)], span(d)),
+            Some(0) => format!("{} (today)", cut(s)),
+            Some(d) => format!("{} ({} ago)", cut(s), span(d)),
             None => s.to_string(),
         },
     }
@@ -183,150 +274,175 @@ impl Entry<'_> {
         )
     }
 
-    /// `(label, value)` rows: entry (with `auth` / `on_dirty`), live git state, last sync,
-    /// clone facts, verdict, GitHub block (`github` then its rows), error, description. A label with an empty value is a
-    /// section line.
-    pub fn rows(&self) -> Vec<(&'static str, String)> {
+    /// Every row, always: what it is, the verdict, how it is now, commits, structure,
+    /// settings, GitHub. A value nobody has is `-`, so a row keeps its number in every repo.
+    pub fn rows(&self) -> Vec<Row> {
+        use Row::{Item, Note, Section};
         let r = self.r;
-        let n = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or("-".into());
-        let mut kv: Vec<(&'static str, String)> = vec![
-            ("url", r.url.clone()),
-            ("ssh_url", r.ssh_url.clone().unwrap_or("-".into())),
-            (
+        let dash = || "-".to_string();
+        let opt = |v: &Option<String>| v.clone().unwrap_or_else(dash);
+        let n = |v: Option<usize>| v.map(|n| n.to_string()).unwrap_or_else(dash);
+        let commit =
+            |hash: &Option<String>, date: &Option<String>, subject: &Option<String>| match hash {
+                None => dash(),
+                Some(h) => format!(
+                    "{h}  {}  {}",
+                    when_minute(date.as_deref()),
+                    subject.as_deref().unwrap_or("")
+                ),
+            };
+        let f = self.facts;
+        let gh = self.github.and_then(|g| g.as_ref().ok());
+        let last_push = r
+            .pushed_at
+            .as_deref()
+            .or(f.and_then(|f| f.last_date.as_deref()));
+        let recent = f.and_then(|f| f.recent).or(gh.and_then(|g| g.recent));
+        let on = if r.submodules { "on" } else { "off" };
+        let mut kv = vec![
+            Section("repo"),
+            Item(
+                "description",
+                Some(r.description.short.clone())
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(dash),
+            ),
+            Item("nickname", opt(&r.nickname)),
+            Item("url", r.url.clone()),
+            Item("ssh_url", opt(&r.ssh_url)),
+            Item(
                 "path",
+                if self.dir.as_os_str().is_empty() {
+                    dash()
+                } else {
+                    format!(
+                        "{}{}",
+                        self.dir.display(),
+                        if self.cloned { "" } else { "  (not cloned)" }
+                    )
+                },
+            ),
+            Section("activity"),
+            Item(
+                "verdict",
+                verdict_line(r.archived, last_push, recent, self.act),
+            ),
+            Item(
+                "thresholds",
                 format!(
-                    "{}{}",
-                    self.dir.display(),
-                    if self.cloned { "" } else { "  (not cloned)" }
+                    "active <= {} days, quiet <= {} days",
+                    self.act.active_days, self.act.quiet_days
                 ),
             ),
-            ("nickname", r.nickname.clone().unwrap_or("-".into())),
-            ("sync", if r.sync { "on" } else { "off" }.into()),
-            (
+            Section("state"),
+            Item(
+                "state",
+                sync::live_state(r.state, self.status).name().into(),
+            ),
+            Item(
+                "branch",
+                self.status.map_or_else(dash, |s| {
+                    format!(
+                        "{}  ahead {} behind {}  {}",
+                        s.branch,
+                        s.ahead,
+                        s.behind,
+                        s.dirty_label()
+                    )
+                }),
+            ),
+            Item(
+                "last sync",
+                format!("{}  {}", r.updated_at.as_deref().unwrap_or("-"), r.hash8()),
+            ),
+            Item("error", opt(&r.error)),
+            Section("commits"),
+            Item(
+                "local commit",
+                f.map_or_else(dash, |f| {
+                    commit(&f.last_hash, &f.last_date, &f.last_subject)
+                }),
+            ),
+            Item(
+                "remote commit",
+                f.map_or_else(dash, |f| {
+                    commit(&f.remote_hash, &f.remote_date, &f.remote_subject)
+                }),
+            ),
+            Item(
+                "first commit",
+                f.map_or_else(dash, |f| when(f.first_date.as_deref())),
+            ),
+            Item(
+                "commits",
+                f.map_or_else(dash, |f| {
+                    format!(
+                        "{} total, {} in {} days, {} authors",
+                        n(f.commits),
+                        n(f.recent),
+                        self.act.active_days,
+                        n(f.authors)
+                    )
+                }),
+            ),
+            Section("structure"),
+            Item(
+                "branches",
+                f.map_or_else(dash, |f| {
+                    format!("{} local, {} remote", f.branches_local, f.branches_remote)
+                }),
+            ),
+            Item("default branch", opt(&r.default_branch)),
+            Item(
+                "submodules",
+                match f.map(|f| f.submodules) {
+                    None => on.into(),
+                    Some(sm) => format!(
+                        "{on}: {}{}{}",
+                        sm.total,
+                        if sm.uninit > 0 {
+                            format!(", {} not initialized", sm.uninit)
+                        } else {
+                            String::new()
+                        },
+                        if sm.moved > 0 {
+                            format!(", {} at another commit", sm.moved)
+                        } else {
+                            String::new()
+                        },
+                    ),
+                },
+            ),
+            Item(
+                "flags",
+                match (r.archived, r.fork) {
+                    (true, true) => "archived, fork".into(),
+                    (true, false) => "archived".into(),
+                    (false, true) => "fork".into(),
+                    _ => "normal repo".into(),
+                },
+            ),
+            Section("settings"),
+            Item("sync", if r.sync { "on" } else { "off" }.into()),
+            Item(
                 "auth",
                 r.auth
                     .map(|a| format!("{a:?}").to_lowercase())
                     .unwrap_or("(default)".into()),
             ),
-            (
+            Item(
                 "on_dirty",
                 r.on_dirty
                     .map(|o| o.name().to_string())
                     .unwrap_or("(not decided)".into()),
             ),
-            (
-                "state",
-                sync::live_state(r.state, self.status).name().into(),
-            ),
+            Section("github"),
         ];
-        if let Some(s) = self.status {
-            kv.push((
-                "branch",
-                format!(
-                    "{}  ahead {} behind {}  {}",
-                    s.branch,
-                    s.ahead,
-                    s.behind,
-                    s.dirty_label()
-                ),
-            ));
-        }
-        kv.push((
-            "last sync",
-            format!("{}  {}", r.updated_at.as_deref().unwrap_or("-"), r.hash8()),
-        ));
-        if let Some(f) = self.facts {
-            kv.push((
-                "last commit",
-                format!(
-                    "{}  {}  {}",
-                    f.last_hash.as_deref().unwrap_or("-"),
-                    when(f.last_date.as_deref()),
-                    f.last_subject.as_deref().unwrap_or("")
-                ),
-            ));
-            kv.push((
-                "commits",
-                format!(
-                    "{} total, {} in {} days, {} authors",
-                    n(f.commits),
-                    n(f.recent),
-                    self.act.active_days,
-                    n(f.authors)
-                ),
-            ));
-            kv.push(("first commit", when(f.first_date.as_deref())));
-            kv.push((
-                "branches",
-                format!("{} local, {} remote", f.branches_local, f.branches_remote),
-            ));
-            let sm = f.submodules;
-            kv.push((
-                "submodules",
-                format!(
-                    "{}: {}{}{}",
-                    if r.submodules { "on" } else { "off" },
-                    sm.total,
-                    if sm.uninit > 0 {
-                        format!(", {} not initialized", sm.uninit)
-                    } else {
-                        String::new()
-                    },
-                    if sm.moved > 0 {
-                        format!(", {} at another commit", sm.moved)
-                    } else {
-                        String::new()
-                    },
-                ),
-            ));
-        } else {
-            kv.push(("submodules", if r.submodules { "on" } else { "off" }.into()));
-        }
-        kv.push((
-            "default branch",
-            r.default_branch.clone().unwrap_or("-".into()),
-        ));
-        kv.push((
-            "flags",
-            match (r.archived, r.fork) {
-                (true, true) => "archived, fork".into(),
-                (true, false) => "archived".into(),
-                (false, true) => "fork".into(),
-                _ => "-".into(),
-            },
-        ));
-        let last_push = r
-            .pushed_at
-            .as_deref()
-            .or(self.facts.and_then(|f| f.last_date.as_deref()));
-        kv.push((
-            "activity",
-            format!(
-                "{}  (active <= {} days, quiet <= {} days)",
-                verdict_line(
-                    r.archived,
-                    last_push,
-                    self.facts.and_then(|f| f.recent),
-                    self.act
-                ),
-                self.act.active_days,
-                self.act.quiet_days
-            ),
-        ));
         match self.github {
-            Some(Ok(g)) => {
-                kv.push(("github", String::new()));
-                kv.extend(github_rows(g));
-            }
-            Some(Err(e)) => kv.push(("github", e.clone())),
-            None if self.github_loading => kv.push(("github", "loading...".into())),
-            None => {}
-        }
-        if let Some(e) = &r.error {
-            kv.push(("error", e.clone()));
-        }
-        if !r.description.short.is_empty() {
-            kv.push(("description", r.description.short.clone()));
+            Some(Ok(g)) => kv.extend(github_rows(g).into_iter().map(|(k, v)| Item(k, v))),
+            Some(Err(e)) => kv.push(Note(e.clone())),
+            None if self.github_loading => kv.push(Note("loading...".into())),
+            None => kv.push(Note("not fetched".into())),
         }
         kv
     }

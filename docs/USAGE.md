@@ -37,12 +37,12 @@ code-sync                       # dashboard: space toggles sync, s/S sync, P pus
 code-sync sync                  # clone missing, fast-forward clean, fetch dirty (per on_dirty); submodules updated after clone / pull
 code-sync --dry sync            # the plan: clone / pull / fetch / stash / ask / skip + reason
 code-sync sync alpha            # one repo, by name or path
-code-sync list                  # table: no. sync group name nickname state tree last-synced path url, grouped first then by name (no git); alias ls
+code-sync list                  # table: no. sync group name nickname state tree last-synced last-commit path url, grouped first then by name (no git); alias ls
 code-sync list to               # rows whose name, nickname, group or path contains the word (any of several words)
-code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: group name nickname state synced path url file
+code-sync list --order synced --desc   # newest sync first (--asc is the default); columns: group name nickname state synced commit path url file
 code-sync list --all            # every registered workspace in one table, workspace first (alias --all-workspaces); `-l --all`
 code-sync -l --all story        # only rows whose workspace (name, id) or repo (name, nickname, group, path) contains the word; several words: any of them
-code-sync info alpha            # one repo in depth: entry, live state, last commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale
+code-sync info alpha            # one repo in depth: entry, verdict, live state, local and remote commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale; numbered sections (`4.2  remote commit`)
 code-sync info 3 lab            # by number (row in `list`) or group; --local skips GitHub, --fetch runs git fetch first
 code-sync info https://github.com/example-corp/alpha   # a URL outside the workspace: GitHub facts only
 code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
@@ -67,8 +67,8 @@ stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 $ code-sync set alpha --nickname "main app" --description "Customer-facing service"
 alpha                                    main app             Customer-facing service
 $ code-sync list --full
-no.  sync group name   nickname  state        tree  last synced          path   url                                    description
-1    yes  -     alpha  main app  up-to-date   clean 2026-10-15T17:05:48Z alpha  https://github.com/example-corp/alpha  Customer-facing service
+no.  sync group name   nickname  state        tree  last synced          local commit     path   url                                    description
+1    yes  -     alpha  main app  up-to-date   clean 2026-10-15T17:05:48Z 2026-10-15 17:05 alpha  https://github.com/example-corp/alpha  Customer-facing service
 $ code-sync set alpha beta gamma --group adobe   # one label on several repos
 $ code-sync list                            # grouped rows first, by group then name; ungrouped last
 $ code-sync sync adobe                      # a group label selects every repo in it

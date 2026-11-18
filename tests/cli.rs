@@ -1149,6 +1149,49 @@ fn groups_label_sort_and_select() {
 }
 
 #[test]
+fn list_shows_the_last_commit_from_the_clone_or_the_file() {
+    let (_tmp, home, ws, _up) = setup();
+    csync(&home, &ws, &["init"]);
+    csync(&home, &ws, &["add", "one", "-y"]);
+    // the day as git prints it (local offset, so not always the UTC day)
+    let date = git(&ws.join("one"), &["log", "-1", "--format=%cI"]);
+    let today = &date[..10];
+    let minute = date[..16].replace('T', " ");
+    // cloned: HEAD's committer date from the clone, to the minute
+    let out = csync(&home, &ws, &["list"]);
+    assert!(out.contains("local commit"), "{out}");
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
+    assert!(
+        v["data"]["repos"][0]["last_commit"]
+            .as_str()
+            .unwrap()
+            .starts_with(today),
+        "{v}"
+    );
+    let row = out
+        .lines()
+        .find(|l| l.contains(" one "))
+        .unwrap()
+        .to_string();
+    assert!(row.contains(&minute), "{row}");
+    // `add` from a folder recorded it in the file too: the value shown when the clone is gone
+    assert!(
+        std::fs::read_to_string(home.join(".config/code-sync/workspaces/ws.toml"))
+            .unwrap()
+            .contains("committed_at = "),
+    );
+    std::fs::rename(ws.join("one"), ws.join("one.away")).unwrap();
+    let out = csync(&home, &ws, &["list"]);
+    let row = out.lines().find(|l| l.contains(" one ")).unwrap();
+    assert!(row.contains(&minute), "{row}");
+    std::fs::rename(ws.join("one.away"), ws.join("one")).unwrap();
+    // sync keeps it current; `--order commit` sorts by it
+    csync(&home, &ws, &["sync", "-y"]);
+    csync(&home, &ws, &["list", "--order", "commit", "--desc"]);
+}
+
+#[test]
 fn info_by_name_number_group_and_url() {
     let (_tmp, home, ws, _up) = setup();
     csync(&home, &ws, &["init"]);
@@ -1160,30 +1203,51 @@ fn info_by_name_number_group_and_url() {
         out.starts_with("one  #1  workspace ws  group lab\n"),
         "{out}"
     );
+    // numbered sections and rows, the same numbers for every repo
+    let mut at = 0;
     for key in [
-        "url",
-        "path",
-        "sync",
-        "auth",
-        "on_dirty",
-        "state",
-        "branch",
-        "last sync",
-        "last commit",
-        "commits",
-        "first commit",
-        "branches",
-        "submodules",
-        "activity",
+        "----- 1. repo -",
+        "  1.1  description ",
+        "  1.2  nickname ",
+        "  1.3  url ",
+        "  1.5  path ",
+        "----- 2. activity -",
+        "  2.1  verdict ",
+        "  2.2  thresholds      active <= 90 days, quiet <= 365 days",
+        "----- 3. state -",
+        "  3.1  state ",
+        "  3.2  branch ",
+        "  3.3  last sync ",
+        "  3.4  error           -",
+        "----- 4. commits -",
+        "  4.1  local commit ",
+        "  4.2  remote commit ",
+        "  4.3  first commit ",
+        "  4.4  commits ",
+        "----- 5. structure -",
+        "  5.1  branches ",
+        "  5.2  default branch ",
+        "  5.3  submodules ",
+        "  5.4  flags           normal repo",
+        "----- 6. settings -",
+        "  6.1  sync ",
+        "  6.2  auth ",
+        "  6.3  on_dirty ",
+        "----- 7. github -",
     ] {
-        assert!(out.contains(&format!("\n  {key}")), "{key} missing:\n{out}");
+        let found = out[at..].find(&format!("\n{key}"));
+        assert!(found.is_some(), "{key} missing or out of order:\n{out}");
+        at += found.unwrap() + 1;
     }
     assert!(out.contains("1 total, 1 in 90 days, 1 authors"), "{out}");
     assert!(
         out.contains("active (1 commits in 90 days, last push today)"),
         "{out}"
     );
-    assert!(!out.contains("github"), "--local skips GitHub: {out}");
+    assert!(
+        out.contains("not fetched") && !out.contains("stars"),
+        "--local skips GitHub: {out}"
+    );
     // by number (row in default `list` order), group (both), URL that is in the file
     let by_no = csync(&home, &ws, &["info", "1", "--local"]);
     assert_eq!(by_no, out);
@@ -1216,7 +1280,10 @@ fn info_by_name_number_group_and_url() {
         &["set", "two", "--active-days", "0", "--quiet-days", "1"],
     );
     let out = csync(&home, &ws, &["info", "two", "--local"]);
-    assert!(out.contains("(active <= 0 days, quiet <= 1 days)"), "{out}");
+    assert!(
+        out.contains("thresholds      active <= 0 days, quiet <= 1 days"),
+        "{out}"
+    );
     let file = std::fs::read_to_string(home.join(".config/code-sync/workspaces/ws.toml")).unwrap();
     assert!(
         file.contains("active_days = 0") && file.contains("quiet_days = 1"),
@@ -1228,7 +1295,7 @@ fn info_by_name_number_group_and_url() {
     std::fs::write(&settings, text).unwrap();
     let out = csync(&home, &ws, &["info", "one", "--local"]);
     assert!(
-        out.contains("(active <= 7 days, quiet <= 30 days)"),
+        out.contains("thresholds      active <= 7 days, quiet <= 30 days"),
         "{out}"
     );
     // bad targets

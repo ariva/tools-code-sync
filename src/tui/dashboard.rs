@@ -21,6 +21,15 @@ pub fn state_color(s: State) -> Color {
     }
 }
 
+/// A repo's row in the default `list` order: the number `info`, `set`, `sync` take.
+fn list_no(ws: &config::Workspace, path: &str) -> usize {
+    let mut rows: Vec<&config::Repo> = ws.repos().collect();
+    config::Order::Group.sort(&mut rows);
+    rows.iter()
+        .position(|x| x.path == path)
+        .map_or(0, |i| i + 1)
+}
+
 pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.ws.lock().unwrap();
     let title = format!(
@@ -35,8 +44,12 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         }
     );
     let cols: Vec<&str> = app.visible_columns().collect();
-    let header = Row::new(std::iter::once("").chain(cols.iter().map(|c| config::column_label(c))))
-        .style(Style::default().add_modifier(Modifier::BOLD));
+    let header = Row::new(
+        ["no.", ""]
+            .into_iter()
+            .chain(cols.iter().map(|c| config::column_label(c))),
+    )
+    .style(Style::default().add_modifier(Modifier::BOLD));
     // group / nickname columns are as wide as their longest value
     let (wg, wk) = ws.repos().fold((5, 8), |(g, k), r| {
         (
@@ -71,24 +84,34 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                     "+/-" => Cell::from(ab.clone()),
                     "changes" => Cell::from(changes.clone()),
                     "dirty" => Cell::from(r.on_dirty.map(|o| o.name()).unwrap_or("?")),
-                    // `2026-10-10 14:05`: the file's ISO stamp cut to the minute
                     "synced" => Cell::from(
                         r.updated_at
                             .as_deref()
-                            .map(|d| d[..d.len().min(16)].replace('T', " "))
+                            .map(config::minute)
                             .unwrap_or("-".into()),
+                    ),
+                    // the clone's HEAD when there is one, else the file's value
+                    "commit" => Cell::from(
+                        st.as_ref()
+                            .and_then(|s| s.committed_at.as_deref().map(config::minute))
+                            .unwrap_or_else(|| config::cell(r, c)),
                     ),
                     _ => Cell::from(config::cell(r, c)),
                 }
             };
             Row::new(
-                std::iter::once(Cell::from(if r.sync { "[x]" } else { "[ ]" }))
-                    .chain(cols.iter().map(|c| cell(c))),
+                [
+                    Cell::from(list_no(&ws, &r.path).to_string()),
+                    Cell::from(if r.sync { "[x]" } else { "[ ]" }),
+                ]
+                .into_iter()
+                .chain(cols.iter().map(|c| cell(c))),
             )
         })
         .collect();
     drop(ws);
-    let widths: Vec<Constraint> = std::iter::once(Constraint::Length(3))
+    let widths: Vec<Constraint> = [Constraint::Length(4), Constraint::Length(3)]
+        .into_iter()
         .chain(cols.iter().map(|c| match *c {
             "name" => Constraint::Min(18),
             "description" | "path" | "url" => Constraint::Min(10),
@@ -97,7 +120,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             "state" | "branch" => Constraint::Length(12),
             "+/-" | "dirty" | "tree" => Constraint::Length(5),
             "changes" => Constraint::Length(10),
-            "synced" => Constraint::Length(16),
+            "synced" | "commit" => Constraint::Length(16),
             _ => Constraint::Length(8),
         }))
         .collect();
@@ -119,12 +142,9 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
     // the same header and rows as `info`: name, row in the default `list` order, workspace, group
     let (dir, no, ws_name, act) = {
         let ws = app.ws.lock().unwrap();
-        let mut rows: Vec<&config::Repo> = ws.repos().collect();
-        config::Order::Group.sort(&mut rows);
-        let no = rows.iter().position(|x| x.path == r.path).map(|i| i + 1);
         (
             ws.repo_dir(&r),
-            no.unwrap_or(0),
+            list_no(&ws, &r.path),
             config::registry_name(&ws.file),
             r.activity.unwrap_or(ws.opts(&app.global).activity()),
         )
@@ -148,18 +168,38 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
         act,
     };
     let inner = clear_block(f, area, &e.header());
-    let kv = |k: &str, v: String| {
-        Line::from(vec![
-            Span::styled(format!("{k:<15} "), Style::default().fg(Color::Gray)),
-            Span::raw(v),
-        ])
-    };
-    let mut lines: Vec<Line> = e.rows().into_iter().map(|(k, v)| kv(k, v)).collect();
+    // `info`'s lines, numbers and all: dividers bold, labels gray
+    let mut lines: Vec<Line> = info::numbered(e.rows())
+        .into_iter()
+        .flat_map(|(no, row)| match row {
+            info::Row::Section(name) => vec![
+                Line::raw(""),
+                Line::styled(
+                    info::divider(&no, name),
+                    Style::default().add_modifier(Modifier::BOLD),
+                ),
+            ],
+            info::Row::Item(k, v) => vec![Line::from(vec![
+                Span::styled(
+                    format!("{no:<4} {k:<15} "),
+                    Style::default().fg(Color::Gray),
+                ),
+                Span::raw(v),
+            ])],
+            info::Row::Note(t) => vec![Line::raw(format!("     {t}"))],
+        })
+        .skip(1) // no blank line above the first divider
+        .collect();
     if !r.description.long.is_empty() {
         lines.push(Line::raw(""));
         lines.push(Line::raw(r.description.long.clone()));
     }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((app.detail_scroll, 0)),
+        inner,
+    );
 }
 
 /// `e`: one line per field; the line under the cursor shows the typed text while editing.

@@ -381,6 +381,7 @@ pub fn run(
                             r.updated_at = Some(crate::now());
                             if out.hash.is_some() {
                                 r.update_hash = out.hash.clone();
+                                r.committed_at = git::last_commit(&dir).map(|c| c.date);
                             }
                         }
                     }
