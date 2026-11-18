@@ -133,6 +133,32 @@ fn progress_reducer_filters_and_dirty_round_trip() {
     }));
     assert!(app.progress.active.is_empty());
     assert_eq!(app.progress.lines.len(), 2);
+    assert_eq!(
+        (app.progress.lines[0].no, app.progress.lines[1].no),
+        (1, 2),
+        "the `no.` column's number"
+    );
+    // rows come out by number, whatever order the workers finished in
+    app.handle(Msg::Sync(SyncEvent::Done {
+        name: "repo1".into(),
+        state: State::UpToDate,
+        old_hash: None,
+        hash: None,
+        msg: "again".into(),
+    }));
+    app.progress.lines.swap(0, 2);
+    let order: Vec<usize> = app
+        .progress
+        .rows()
+        .iter()
+        .map(|r| match r {
+            code_sync::tui::app::ProgressRow::Line(l) => l.no,
+            _ => 0,
+        })
+        .collect();
+    assert_eq!(order, vec![1, 2, 2]);
+    app.progress.lines.swap(0, 2);
+    app.progress.lines.pop();
     app.key(Key::Char('u'));
     assert_eq!(app.progress.filter, Filter::Updated);
     // esc hides the popup; `s` while running comes back to it instead of starting another sync

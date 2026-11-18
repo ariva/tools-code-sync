@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use crate::config::{Auth, CloneOpts, Kind, OnDirty, Opts, Repo, State, SyncMode, Workspace};
+use crate::config::{
+    Auth, CloneOpts, Kind, OnDirty, Opts, Order, Repo, State, SyncMode, Workspace,
+};
 use crate::git;
 use crate::history::Run;
 
@@ -81,9 +83,12 @@ pub enum SyncEvent {
 /// Which repos a `sync` invocation covers.
 /// Repos to work on: every word resolved by name, then nickname, then path (unknown words are
 /// simply not matched; callers check with `resolve_repos`); no words = the `sync: true` ones.
+/// In the default `list` order (the `no.` column), so the queue, the CLI lines and the popup
+/// rows follow the numbers; workers may still finish out of order.
 pub fn select<'a>(ws: &'a Workspace, names: &[String], all: bool) -> Vec<&'a Repo> {
     let keys: Vec<String> = ws.resolve_repos(names).unwrap_or_default();
-    ws.repos()
+    let mut v: Vec<&Repo> = ws
+        .repos()
         .filter(|r| {
             if names.is_empty() {
                 all || r.sync
@@ -91,7 +96,9 @@ pub fn select<'a>(ws: &'a Workspace, names: &[String], all: bool) -> Vec<&'a Rep
                 keys.contains(&r.path)
             }
         })
-        .collect()
+        .collect();
+    Order::Group.sort(&mut v);
+    v
 }
 
 pub fn plan(ws: &Workspace, repos: &[&Repo], mode: SyncMode) -> Vec<Planned> {

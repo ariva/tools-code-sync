@@ -243,7 +243,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   folders to delete the question says so and defaults to no); `esc` cancels.
   Not a terminal: everything planned goes, folders only with `-y`.
 - `sync`: default covers repos with `sync: true`; names or paths select
-  explicitly; `--all` includes switched-off repos. Every repo it touches
+  explicitly; `--all` includes switched-off repos. Repos are queued in the
+  default `list` order (the `no.` column); with `concurrency` workers the
+  lines still land as repos finish, the dashboard popup sorts them by `#no`. Every repo it touches
   (clone, pull, fetch; not a skip) also gets its GitHub metadata re-read:
   archived, fork, default branch, last push, description unless custom. One
   request per repo, best effort (60 per hour without a token, so set one for
@@ -408,7 +410,7 @@ file's value from the last sync). `path`, `url` and
 | `f` | fetch-only run |
 | `P` | push selected repos that are ahead of upstream (same rules as `push`) |
 | `t` | re-list GitHub groups (new repos appear unchecked) |
-| `p` | progress popup: `left` / `right` (or `a` `u` `x` `k`) pick the filter tab: all, updated, failed, skipped; `up` / `down`, `pgup` / `pgdn`, `home` / `end` scroll the lines (the tail follows a running sync until you scroll up; `end` follows again); `c` changelog of new commits |
+| `p` | progress popup, one line per finished repo (`#no`, name, state, hash, message): `left` / `right` (or `a` `u` `x` `k`) pick the filter tab: all, updated, failed, skipped; `up` / `down`, `pgup` / `pgdn`, `home` / `end` scroll the lines (the tail follows a running sync until you scroll up; `end` follows again); `c` changelog of new commits |
 | `H` | history of runs |
 | `w` | workspaces: `enter` switch, `d` set default |
 | `o` | settings: sync_mode, on_dirty, concurrency, auth, format, dry_run |

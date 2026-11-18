@@ -71,6 +71,8 @@ impl Filter {
 
 #[derive(Debug, Clone)]
 pub struct LogLine {
+    /// Row in the default `list` order, 0 for a line that is not a repo (`sync` errors).
+    pub no: usize,
     pub name: String,
     pub state: State,
     pub old: Option<String>,
@@ -123,8 +125,15 @@ impl Progress {
     /// The body rows: finished repos that pass the filter, each followed by its changelog
     /// when that is on. Drawn by `progress::draw`, counted here for scrolling.
     pub fn rows(&self) -> Vec<ProgressRow<'_>> {
+        // by `no.`, whatever order the workers finished in
+        let mut lines: Vec<&LogLine> = self
+            .lines
+            .iter()
+            .filter(|l| l.passes(self.filter))
+            .collect();
+        lines.sort_by_key(|l| l.no);
         let mut out = vec![];
-        for l in self.lines.iter().filter(|l| l.passes(self.filter)) {
+        for l in lines {
             out.push(ProgressRow::Line(l));
             if self.changelog && l.changed() {
                 match self.logs.get(&l.name) {
@@ -821,7 +830,12 @@ impl App {
                 msg,
             }) => {
                 self.progress.active.retain(|n| n != &name);
+                let no = {
+                    let ws = self.ws.lock().unwrap();
+                    ws.find_repo(&name).map_or(0, |r| ws.list_no(&r.path))
+                };
                 self.progress.lines.push(LogLine {
+                    no,
                     name,
                     state,
                     old: old_hash,

@@ -25,19 +25,16 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let [head, body] = Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(inner);
 
     let done = p.lines.len();
-    let mut head_lines = vec![Line::raw(format!(
-        "{done}/{} done   active: {}{}",
-        p.total,
-        if p.active.is_empty() {
-            "-".to_string()
-        } else {
-            p.active.join(", ")
-        },
-        p.summary.as_ref().map_or(String::new(), |s| format!(
-            "   {} updated, {} cloned, {} skipped, {} failed, {} ms",
+    // running: the repos in flight; finished: the summary instead
+    let tail = match &p.summary {
+        Some(s) => format!(
+            "{} updated, {} cloned, {} skipped, {} failed, {} ms",
             s.updated, s.cloned, s.skipped, s.failed, s.duration_ms
-        ))
-    ))];
+        ),
+        None if p.active.is_empty() => "active: -".into(),
+        None => format!("active: {}", p.active.join(", ")),
+    };
+    let mut head_lines = vec![Line::raw(format!("{done}/{} done   {tail}", p.total))];
     let tab = |name: &str, fl: Filter| {
         let on = p.filter == fl;
         Span::styled(
@@ -69,7 +66,15 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                     .map(|h| &h[..h.len().min(8)])
                     .unwrap_or("-");
                 ListItem::new(Line::from(vec![
-                    Span::raw(format!("{:<36} ", l.name)),
+                    Span::raw(format!(
+                        "{:<5} {:<36} ",
+                        if l.no == 0 {
+                            "-".into()
+                        } else {
+                            format!("#{}", l.no)
+                        },
+                        l.name
+                    )),
                     Span::styled(
                         format!("{:<12} ", l.state.name()),
                         Style::default().fg(state_color(l.state)),
@@ -77,9 +82,9 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                     Span::raw(format!("{hash:<8} {}", l.msg)),
                 ]))
             }
-            ProgressRow::NoCommits => ListItem::new("    (no commits in range)"),
+            ProgressRow::NoCommits => ListItem::new("          (no commits in range)"),
             ProgressRow::Log(c) => {
-                ListItem::new(format!("    {c}")).style(Style::default().fg(Color::Gray))
+                ListItem::new(format!("          {c}")).style(Style::default().fg(Color::Gray))
             }
         })
         .collect();
