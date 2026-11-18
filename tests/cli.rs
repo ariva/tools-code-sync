@@ -739,7 +739,7 @@ fn json_envelope_on_every_command() {
         "description only with --full"
     );
     assert!(
-        csync(&home, &ws, &["ls", "one"]).contains(" up-to-date   clean "),
+        csync(&home, &ws, &["ls", "one"]).contains(" up-to-date   active  clean "),
         "stored tree in list"
     );
     std::fs::remove_file(ws.join("one/scratch.txt")).unwrap();
@@ -1157,9 +1157,12 @@ fn list_shows_the_last_commit_from_the_clone_or_the_file() {
     let date = git(&ws.join("one"), &["log", "-1", "--format=%cI"]);
     let today = &date[..10];
     let minute = date[..16].replace('T', " ");
-    // cloned: HEAD's committer date from the clone, to the minute
+    // cloned: HEAD's committer date from the clone, to the minute; the verdict judges it
     let out = csync(&home, &ws, &["list"]);
-    assert!(out.contains("local commit"), "{out}");
+    assert!(
+        out.contains("local commit") && out.contains("verdict"),
+        "{out}"
+    );
     let v: serde_json::Value =
         serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
     assert!(
@@ -1169,6 +1172,7 @@ fn list_shows_the_last_commit_from_the_clone_or_the_file() {
             .starts_with(today),
         "{v}"
     );
+    assert_eq!(v["data"]["repos"][0]["verdict"], "active", "{v}");
     let row = out
         .lines()
         .find(|l| l.contains(" one "))

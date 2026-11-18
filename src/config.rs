@@ -549,8 +549,7 @@ pub const COLUMNS: [&str; 16] = [
     "url",
     "description",
 ];
-/// `verdict` needs the activity thresholds (`Opts`), which `cell` does not have.
-pub const TUI_ONLY: [&str; 6] = ["branch", "+/-", "changes", "hash", "dirty", "verdict"];
+pub const TUI_ONLY: [&str; 5] = ["branch", "+/-", "changes", "hash", "dirty"];
 pub const OPT_IN: [&str; 3] = ["path", "url", "description"];
 
 /// Header text for a column.

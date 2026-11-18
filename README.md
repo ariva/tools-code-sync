@@ -255,7 +255,9 @@ dashboard with its dry-run setting on. Other commands ignore it.
   workspace file (keys added since, such as `submodules`, appear with their
   defaults), then writes the completion scripts. Safe to rerun.
 - `ls` (`list`): the workspace file as a table, file order; no network.
-  `--json` gives the same fields as objects. `local commit` is when HEAD was
+  `--json` gives the same fields as objects. `verdict` is `info`'s
+  `active` / `quiet` / `stale` / `archived`, from the last GitHub push
+  (`refresh`) or else the local commit date. `local commit` is when HEAD was
   committed, to the minute: read from the clone when there is one (`git log
   -1`, the only git `list` runs), else what `sync` or `add` from a folder
   recorded in the file (`committed_at`); `-` when neither knows.

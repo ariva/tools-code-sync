@@ -67,8 +67,8 @@ stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 $ code-sync set alpha --nickname "main app" --description "Customer-facing service"
 alpha                                    main app             Customer-facing service
 $ code-sync list --full
-no.  sync group name   nickname  state        tree  last synced          local commit     path   url                                    description
-1    yes  -     alpha  main app  up-to-date   clean 2026-10-15T17:05:48Z 2026-10-15 17:05 alpha  https://github.com/example-corp/alpha  Customer-facing service
+no.  sync group name   nickname  state        verdict tree  last synced          local commit     path   url                                    description
+1    yes  -     alpha  main app  up-to-date   active  clean 2026-10-15T17:05:48Z 2026-10-15 17:05 alpha  https://github.com/example-corp/alpha  Customer-facing service
 $ code-sync set alpha beta gamma --group adobe   # one label on several repos
 $ code-sync list                            # grouped rows first, by group then name; ungrouped last
 $ code-sync sync adobe                      # a group label selects every repo in it

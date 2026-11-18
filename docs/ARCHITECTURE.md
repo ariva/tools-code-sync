@@ -83,10 +83,8 @@ others continue.
   `config::Order` holds the one sort key (`list --order` and the dashboard
   share it; default: grouped repos first, by group then name).
 - **One column list**: `config::COLUMNS` fixes the order for `list` and the
-  dashboard (identity, git status, state / last synced / local commit, locations, description); `column_label` the header text, `cell` the file-backed values. `local commit` is HEAD's `%cI` to the minute (`config::minute`): `list` reads it from the clone (`git::last_commit`, its one git call) and the dashboard from `git::Status::committed_at` (filled by `git::status`); both fall back to `Repo::committed_at`, written by `sync::run` next to `update_hash` and by `add` from a folder, so a repo not cloned here still shows a date.
-  `list` drops `TUI_ONLY` columns (git status, and `verdict`, which needs the
-  activity thresholds from `Opts`: `dashboard::draw` calls `info::verdict` with
-  `pushed_at`, else the live or recorded HEAD date), the dashboard hides `OPT_IN`
+  dashboard (identity, git status, state / last synced / local commit, locations, description); `column_label` the header text, `cell` the file-backed values. `local commit` is HEAD's `%cI` to the minute (`config::minute`): `list` reads it from the clone (`git::last_commit`, its one git call) and the dashboard from `git::Status::committed_at` (filled by `git::status`); both fall back to `Repo::committed_at`, written by `sync::run` next to `update_hash` and by `add` from a folder, so a repo not cloned here still shows a date. `verdict` is `info::repo_verdict` (last GitHub push, else that HEAD date; the repo's thresholds over `Opts::activity`), computed in `print_table` / `list_block` (they take `Global` for it) and `dashboard::draw`, not in `cell`.
+  `list` drops `TUI_ONLY` (git status) columns, the dashboard hides `OPT_IN`
   by default. Reorder once, both follow. Both lead with `no.`: the row in the
   default (`Order::Group`) order, fixed while the dashboard is re-sorted
   (`app::list_no`, also the detail header's `#n` and the `:` jump; `App::jump` keeps the cursor from before `:` so `esc` restores it).

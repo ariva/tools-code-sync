@@ -677,7 +677,13 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
         None | Some(Cmd::Tui) | Some(Cmd::Select) if cli.json => {
             // no terminal UI in JSON mode: the workspace listing instead
             let ws = open(&global)?;
-            jdata(list_ws(&ws, &[], (Order::Group, false, false), true)?);
+            jdata(list_ws(
+                &ws,
+                &global,
+                &[],
+                (Order::Group, false, false),
+                true,
+            )?);
             Ok(ok)
         }
         None | Some(Cmd::Tui) | Some(Cmd::Select) => {
@@ -1405,7 +1411,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             let sort = (order, desc, full);
             if !all {
                 let ws = open(&global)?;
-                let v = list_ws(&ws, &names, sort, cli.json)?;
+                let v = list_ws(&ws, &global, &names, sort, cli.json)?;
                 if cli.json {
                     jdata(v);
                 }
@@ -1436,7 +1442,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             for ((name, ws), id) in loaded.iter().zip(&ids) {
                 let mine = list_rows(ws, &names, order, desc, &[name, id]);
                 if cli.json {
-                    blocks.push(list_block(ws, &mine));
+                    blocks.push(list_block(ws, &global, &mine));
                 }
                 rows.extend(mine.into_iter().map(|r| (name.as_str(), ws, r)));
             }
@@ -1445,7 +1451,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             } else if rows.is_empty() && !names.is_empty() {
                 say!("no repo or workspace matches {:?}", names.join(" "));
             } else {
-                print_table(&rows, full, true);
+                print_table(&rows, &global, full, true);
             }
             Ok(ok)
         }
@@ -3142,6 +3148,7 @@ fn completion_target(shell: clap_complete::Shell, bin: &str) -> PathBuf {
 /// is printed and the same data comes back as one object.
 fn list_ws(
     ws: &Workspace,
+    global: &Global,
     names: &[String],
     (order, desc, full): (Order, bool, bool),
     json: bool,
@@ -3149,7 +3156,7 @@ fn list_ws(
     let rows = list_rows(ws, names, order, desc, &[]);
     let name = config::registry_name(&ws.file);
     if json {
-        return Ok(list_block(ws, &rows));
+        return Ok(list_block(ws, global, &rows));
     }
     say!("workspace {name}");
     say!("config    {}", ws.file.display());
@@ -3159,18 +3166,20 @@ fn list_ws(
         say!("no repo matches {:?}", names.join(" "));
     } else {
         let rows: Vec<(&str, &Workspace, &Repo)> = rows.into_iter().map(|r| ("", ws, r)).collect();
-        print_table(&rows, full, false);
+        print_table(&rows, global, full, false);
     }
     Ok(serde_json::Value::Null)
 }
 
 /// One workspace's `--json` block: header fields and its rows, numbered.
-fn list_block(ws: &Workspace, rows: &[&Repo]) -> serde_json::Value {
+fn list_block(ws: &Workspace, global: &Global, rows: &[&Repo]) -> serde_json::Value {
+    let act = ws.opts(global).activity();
     let v: Vec<serde_json::Value> = rows
         .iter()
         .enumerate()
         .map(|(i, r)| {
-            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "last_synced": r.updated_at, "last_commit": committed_at(ws, r), "group": r.group, "name": r.name, "nickname": r.nickname, "submodules": r.submodules, "path": r.path, "url": r.url, "description": r.description.short})
+            let head = committed_at(ws, r);
+            serde_json::json!({"no": i + 1, "sync": r.sync, "state": r.state.name(), "verdict": info::repo_verdict(r, head.as_deref(), act), "last_synced": r.updated_at, "last_commit": head, "group": r.group, "name": r.name, "nickname": r.nickname, "submodules": r.submodules, "path": r.path, "url": r.url, "description": r.description.short})
         })
         .collect();
     serde_json::json!({
@@ -3227,7 +3236,7 @@ fn committed_at(ws: &Workspace, r: &Repo) -> Option<String> {
 
 /// The `list` table: `no.`, `sync` (yes / no), then (with `with_ws`) the workspace, then the
 /// shared columns.
-fn print_table(rows: &[(&str, &Workspace, &Repo)], full: bool, with_ws: bool) {
+fn print_table(rows: &[(&str, &Workspace, &Repo)], global: &Global, full: bool, with_ws: bool) {
     let cols: Vec<&str> = config::COLUMNS
         .iter()
         .copied()
@@ -3245,12 +3254,13 @@ fn print_table(rows: &[(&str, &Workspace, &Repo)], full: bool, with_ws: bool) {
     let cells: Vec<Vec<String>> = rows
         .iter()
         .map(|(_, ws, r)| {
+            let head = committed_at(ws, r);
             cols.iter()
                 .map(|c| match *c {
-                    "commit" => committed_at(ws, r)
-                        .as_deref()
-                        .map(config::minute)
-                        .unwrap_or("-".into()),
+                    "commit" => head.as_deref().map(config::minute).unwrap_or("-".into()),
+                    "verdict" => {
+                        info::repo_verdict(r, head.as_deref(), ws.opts(global).activity()).into()
+                    }
                     _ => config::cell(r, c),
                 })
                 .collect()

@@ -89,11 +89,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                             .as_ref()
                             .and_then(|s| s.committed_at.as_deref())
                             .or(r.committed_at.as_deref());
-                        let v = info::verdict(
-                            r.archived,
-                            r.pushed_at.as_deref().or(head),
-                            r.activity.unwrap_or(act),
-                        );
+                        let v = info::repo_verdict(r, head, act);
                         Cell::from(Span::styled(v, Style::default().fg(verdict_color(v))))
                     }
                     "branch" => Cell::from(branch.clone()),

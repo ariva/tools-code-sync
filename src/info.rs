@@ -218,6 +218,16 @@ pub fn verdict(archived: bool, last_push: Option<&str>, act: Activity) -> &'stat
     }
 }
 
+/// A workspace repo's verdict for a table cell (`list`, dashboard): the last GitHub push, else
+/// `head` (HEAD's date, live or as the file recorded it); the repo's own thresholds over `act`.
+pub fn repo_verdict(r: &Repo, head: Option<&str>, act: Activity) -> &'static str {
+    verdict(
+        r.archived,
+        r.pushed_at.as_deref().or(head),
+        r.activity.unwrap_or(act),
+    )
+}
+
 /// `active (37 commits in 90 days, last push 12 days ago)`.
 pub fn verdict_line(
     archived: bool,
