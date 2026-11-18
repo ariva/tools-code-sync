@@ -105,7 +105,7 @@ pub const SETTINGS: [&str; 6] = [
 
 /// Every dashboard column, in the shared `config::COLUMNS` order (the `C` popup lists them so
 /// when nothing is saved).
-pub const COLUMNS: [&str; 15] = config::COLUMNS;
+pub const COLUMNS: [&str; 16] = config::COLUMNS;
 /// `?` popup text. Keep it in step with the README's dashboard table.
 pub const HELP: &str = "\
 dashboard

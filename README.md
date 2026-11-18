@@ -360,7 +360,9 @@ after). Columns come in the same order as `list` (one shared list in
 one `info` / `set` / `sync` take, so it stays put when you re-sort with `C`),
 sync flag, group, name, nickname, then the git-only
 branch, ahead/behind, local changes (`+staged ~unstaged ?untracked`),
-commit, `on_dirty`, then state, tree, last synced and local commit (when
+commit, `on_dirty`, then state, verdict (`active` / `quiet` / `stale` /
+`archived` as `info` judges it, from the last GitHub push or else the local
+HEAD date, with the repo's or the workspace's thresholds), tree, last synced and local commit (when
 HEAD was committed, to the minute: from the clone's `git status` pass, else the
 file's value from the last sync). `path`, `url` and
 `description` are off until you turn them on with `C`.

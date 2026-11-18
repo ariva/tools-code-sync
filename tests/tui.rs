@@ -411,6 +411,36 @@ fn colon_jumps_to_a_row_number() {
 }
 
 #[test]
+fn verdict_column_follows_the_dates_and_thresholds() {
+    use ratatui::backend::TestBackend;
+    let (_t, mut app) = app_with(2);
+    {
+        let mut ws = app.ws.lock().unwrap();
+        ws.find_repo_mut("o/repo0").unwrap().pushed_at = Some("2020-01-01T00:00:00Z".into());
+        let r1 = ws.find_repo_mut("o/repo1").unwrap();
+        r1.committed_at = Some(jiff::Timestamp::now().to_string());
+        r1.archived = true;
+        ws.save().unwrap();
+    }
+    app.reload();
+    let mut term = ratatui::Terminal::new(TestBackend::new(160, 8)).unwrap();
+    term.draw(|f| code_sync::tui::draw(f, &app)).unwrap();
+    let b = term.backend().buffer();
+    let text: String = (0..b.area.height)
+        .map(|y| {
+            (0..b.area.width)
+                .map(|x| b[(x, y)].symbol())
+                .collect::<String>()
+                + "\n"
+        })
+        .collect();
+    assert!(text.contains("verdict"), "{text}");
+    let row = |name: &str| text.lines().find(|l| l.contains(name)).unwrap().to_string();
+    assert!(row("repo0").contains("stale"), "{text}");
+    assert!(row("repo1").contains("archived"), "{text}");
+}
+
+#[test]
 fn dashboard_order_and_columns() {
     let (_t, mut app) = app_with(3);
     {

@@ -21,6 +21,15 @@ pub fn state_color(s: State) -> Color {
     }
 }
 
+pub fn verdict_color(v: &str) -> Color {
+    match v {
+        "active" => Color::Green,
+        "quiet" => Color::Yellow,
+        "stale" => Color::Red,
+        _ => Color::Gray,
+    }
+}
+
 pub fn draw(f: &mut Frame, app: &App, area: Rect) {
     let ws = app.ws.lock().unwrap();
     let title = format!(
@@ -37,6 +46,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
         }
     );
     let cols: Vec<&str> = app.visible_columns().collect();
+    let act = ws.opts(&app.global).activity();
     let header = Row::new(
         ["no.", ""]
             .into_iter()
@@ -73,6 +83,19 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
                         r.state.name(),
                         Style::default().fg(state_color(r.state)),
                     )),
+                    // as `info` judges it: the last GitHub push, else the local HEAD date
+                    "verdict" => {
+                        let head = st
+                            .as_ref()
+                            .and_then(|s| s.committed_at.as_deref())
+                            .or(r.committed_at.as_deref());
+                        let v = info::verdict(
+                            r.archived,
+                            r.pushed_at.as_deref().or(head),
+                            r.activity.unwrap_or(act),
+                        );
+                        Cell::from(Span::styled(v, Style::default().fg(verdict_color(v))))
+                    }
                     "branch" => Cell::from(branch.clone()),
                     "+/-" => Cell::from(ab.clone()),
                     "changes" => Cell::from(changes.clone()),

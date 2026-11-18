@@ -531,7 +531,7 @@ impl Order {
 /// Column order shared by `list` and the dashboard: change it here and both follow. `list`
 /// prints every column it can fill from the file (`TUI_ONLY` ones need `git status`); the
 /// dashboard shows all but `OPT_IN` until `C` changes it.
-pub const COLUMNS: [&str; 15] = [
+pub const COLUMNS: [&str; 16] = [
     "group",
     "name",
     "nickname",
@@ -541,6 +541,7 @@ pub const COLUMNS: [&str; 15] = [
     "hash",
     "dirty",
     "state",
+    "verdict",
     "tree",
     "synced",
     "commit",
@@ -548,7 +549,8 @@ pub const COLUMNS: [&str; 15] = [
     "url",
     "description",
 ];
-pub const TUI_ONLY: [&str; 5] = ["branch", "+/-", "changes", "hash", "dirty"];
+/// `verdict` needs the activity thresholds (`Opts`), which `cell` does not have.
+pub const TUI_ONLY: [&str; 6] = ["branch", "+/-", "changes", "hash", "dirty", "verdict"];
 pub const OPT_IN: [&str; 3] = ["path", "url", "description"];
 
 /// Header text for a column.
