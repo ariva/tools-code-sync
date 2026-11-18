@@ -135,6 +135,33 @@ fn progress_reducer_filters_and_dirty_round_trip() {
     assert_eq!(app.progress.lines.len(), 2);
     app.key(Key::Char('u'));
     assert_eq!(app.progress.filter, Filter::Updated);
+    // esc hides the popup; `s` while running comes back to it instead of starting another sync
+    app.key(Key::Esc);
+    assert_eq!(app.screen(), Screen::Dashboard);
+    app.key(Key::Char('s'));
+    assert_eq!(app.screen(), Screen::Progress);
+    assert!(app.status_msg.contains("already running"));
+    // left/right walk the tabs; the rows follow the filter
+    app.key(Key::Right);
+    assert_eq!(app.progress.filter, Filter::Failed);
+    assert_eq!(app.progress.rows().len(), 1);
+    app.key(Key::Left);
+    app.key(Key::Left);
+    assert_eq!(
+        (app.progress.filter, app.progress.rows().len()),
+        (Filter::All, 2)
+    );
+    // scrolling: 2 rows in a 1-row body; up pins the first row, end follows the tail again
+    app.progress.shown.set(1);
+    app.key(Key::Up);
+    assert!(app.progress.pinned && app.progress.scroll == 0);
+    app.key(Key::End);
+    assert!(!app.progress.pinned);
+    app.key(Key::Home);
+    assert!(app.progress.pinned && app.progress.scroll == 0);
+    app.key(Key::PageDown);
+    assert!(!app.progress.pinned, "past the last row: follow the tail");
+    app.key(Key::Char('u'));
     assert_eq!(
         app.progress
             .lines

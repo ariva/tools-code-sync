@@ -59,6 +59,16 @@ pub enum Filter {
     Skipped,
 }
 
+impl Filter {
+    /// Tab order in the progress popup (`left` / `right`).
+    pub const ALL: [Filter; 4] = [
+        Filter::All,
+        Filter::Updated,
+        Filter::Failed,
+        Filter::Skipped,
+    ];
+}
+
 #[derive(Debug, Clone)]
 pub struct LogLine {
     pub name: String,
@@ -92,6 +102,53 @@ pub struct Progress {
     pub summary: Option<Run>,
     pub changelog: bool,
     pub logs: HashMap<String, Vec<String>>,
+    /// First visible row once the user scrolled (`pinned`); otherwise the tail is shown.
+    pub scroll: usize,
+    pub pinned: bool,
+    /// Rows the popup body had room for at the last draw; the reducer needs it to page.
+    /// ponytail: a `Cell` written by the drawing code, the one place the height is known.
+    pub shown: std::cell::Cell<usize>,
+}
+
+/// One body row of the progress popup.
+pub enum ProgressRow<'a> {
+    Line(&'a LogLine),
+    /// A changelog commit under its repo's line.
+    Log(&'a str),
+    /// A repo whose changelog is empty.
+    NoCommits,
+}
+
+impl Progress {
+    /// The body rows: finished repos that pass the filter, each followed by its changelog
+    /// when that is on. Drawn by `progress::draw`, counted here for scrolling.
+    pub fn rows(&self) -> Vec<ProgressRow<'_>> {
+        let mut out = vec![];
+        for l in self.lines.iter().filter(|l| l.passes(self.filter)) {
+            out.push(ProgressRow::Line(l));
+            if self.changelog && l.changed() {
+                match self.logs.get(&l.name) {
+                    Some(log) if log.is_empty() => out.push(ProgressRow::NoCommits),
+                    Some(log) => out.extend(log.iter().map(|c| ProgressRow::Log(c))),
+                    None => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// Scroll with a movement key: the first visible row, or follow the tail again once it
+    /// is in view (`end`, or stepping past the last row).
+    fn scroll_by(&mut self, k: Key) {
+        let max_top = self.rows().len().saturating_sub(self.shown.get().max(1));
+        let cur = if self.pinned {
+            self.scroll.min(max_top)
+        } else {
+            max_top
+        };
+        self.scroll = step(cur, max_top + 1, k);
+        self.pinned = self.scroll < max_top;
+    }
 }
 
 pub const SETTINGS: [&str; 6] = [
@@ -136,7 +193,9 @@ columns (C)
   space toggles a column, u/d move it, r resets to the defaults
 
 progress (p)
-  a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back
+  left/right (or a u x k) pick the filter: all, updated, failed, skipped
+  up/down, pgup/pgdn, home/end scroll; end follows the tail again
+  c changelog  s sync again  p/esc back
 
 workspaces (w)        enter switch   d set default
 settings (o)          up/down pick   enter/right next   left previous
@@ -257,6 +316,13 @@ impl App {
     }
     fn push(&mut self, s: Screen) {
         self.screens.push(s);
+    }
+    /// `s` / `S` / `P` while a sync runs: back into the progress popup, with a note.
+    fn show_running(&mut self) {
+        self.status_msg = "a sync is already running (p opens this popup, esc hides it)".into();
+        if self.screen() != Screen::Progress {
+            self.push(Screen::Progress);
+        }
     }
     fn pop(&mut self) {
         if self.screens.len() > 1 {
@@ -563,7 +629,7 @@ impl App {
 
     pub fn start_sync(&mut self, all: bool, mode: Option<SyncMode>) {
         if self.progress.running {
-            self.status_msg = "a sync is already running".into();
+            self.show_running();
             return;
         }
         let ws = self.ws.lock().unwrap();
@@ -644,7 +710,7 @@ impl App {
     /// Push selected repos that are ahead of upstream (`P`); plain push, never force.
     pub fn start_push(&mut self) {
         if self.progress.running {
-            self.status_msg = "a sync is already running".into();
+            self.show_running();
             return;
         }
         let ws = self.ws.lock().unwrap();
@@ -998,6 +1064,15 @@ impl App {
                 Key::Char('u') => self.progress.filter = Filter::Updated,
                 Key::Char('x') => self.progress.filter = Filter::Failed,
                 Key::Char('k') => self.progress.filter = Filter::Skipped,
+                Key::Left | Key::Right => {
+                    let i = Filter::ALL
+                        .iter()
+                        .position(|f| *f == self.progress.filter)
+                        .unwrap_or(0) as i32;
+                    let d = if k == Key::Right { 1 } else { -1 };
+                    self.progress.filter = Filter::ALL[(i + d).rem_euclid(4) as usize];
+                }
+                k if k.moves() => self.progress.scroll_by(k),
                 Key::Char('c') => {
                     self.progress.changelog = !self.progress.changelog;
                     if self.progress.changelog {
@@ -1266,7 +1341,7 @@ impl App {
             Screen::Edit => "up/down pick  enter edit  esc back",
             Screen::DirtyPrompt => "f fetch only (default)   s stash, pull, pop   k skip",
             Screen::Progress => {
-                "a all  u updated  x failed  k skipped  c changelog  s sync again  p/esc back  q quit"
+                "left/right filter (a u x k)  up/down scroll  c changelog  s sync again  p/esc back  q quit"
             }
             Screen::History => "esc back  q quit",
             Screen::Help => "up/down scroll  esc/? back  q quit",
