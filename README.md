@@ -22,10 +22,11 @@ Worked examples in `docs/USAGE.md`, common questions in `docs/FAQ.md`.
 ## Install
 
 ```bash
-cargo install tool-code-sync        # installs code-sync and csync
+cargo install --locked --git https://github.com/ariva/tools-code-sync   # installs code-sync and csync
 ```
 
-Needs `git` on PATH. `gh` is optional (see Tokens).
+Not on crates.io; the same command upgrades (`--locked` builds with the
+versions in `Cargo.lock`). From a checkout: `just install`. Needs `git` on PATH. `gh` is optional (see Tokens).
 
 After every install or upgrade:
 
@@ -179,7 +180,11 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `workspace list` marks the default `*` and the current one `>`.
 - `add`: one path segment is an owner (org tried first, then user); two
   segments or `git@host:o/r.git` is a single repo (`git@` / `ssh://` set
-  `auth: ssh` for that repo). A local path is one clone or a folder of clones
+  `auth: ssh` for that repo). A single GitHub repo gets the same metadata a
+  listing gives (fork, archived, default branch, last push, description), so
+  it lands in `forks/` or `archived/` like a listed one and `remove --forks`
+  / `info` know it; a failed request (private repo without a token, offline)
+  leaves the fields empty, `refresh` fills them later. A local path is one clone or a folder of clones
   (`--depth`); a clone outside the workspace root is stored with an absolute
   path. `--mine` adds your own repos and orgs (token needed, picker for orgs).
   Known repos keep their fields; a single repo later covered by its owner's
@@ -230,9 +235,19 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `include_forks` / `include_archived` off, so `refresh` and a re-`add` do
   not bring them back. Every removed name is remembered in the group's
   `removed` list, so listings skip it until `refresh --removed` offers it
-  again. `-n` prints the plan; asks unless `-y`.
+  again. `-n` prints the plan. Each plan line: action, `#no`, name, group,
+  nickname, url, then the path (`delete`), `entry only` (`remove`) or the
+  reason (`skip`). Without `-y` the plan comes back as a picker with every
+  row checked: uncheck what should stay (`space`), `enter`, then a yes/no
+  with the count (`Remove 12 repos from the workspace?`, default yes; with
+  folders to delete the question says so and defaults to no); `esc` cancels.
+  Not a terminal: everything planned goes, folders only with `-y`.
 - `sync`: default covers repos with `sync: true`; names or paths select
-  explicitly; `--all` includes switched-off repos. After a clone or a pull
+  explicitly; `--all` includes switched-off repos. Every repo it touches
+  (clone, pull, fetch; not a skip) also gets its GitHub metadata re-read:
+  archived, fork, default branch, last push, description unless custom. One
+  request per repo, best effort (60 per hour without a token, so set one for
+  big workspaces); `CODE_SYNC_OFFLINE=1` turns it off. After a clone or a pull
   every repo with `submodules = true` (the default) gets `git submodule
   update --init --recursive`, so its submodules sit at the commits the repo
   records; the repo's line says how many moved (`updated; 2 submodules
@@ -274,7 +289,12 @@ dashboard with its dry-run setting on. Other commands ignore it.
   puts it back: the same checkbox the picker after `add --mine` / `refresh`
   sets, and the dashboard's `space`. `--active-days N` / `--quiet-days N`
   give this repo its own thresholds for `info`'s activity verdict (default:
-  the settings, 90 / 365).
+  the settings, 90 / 365). Targets are names, or the selectors `remove` has:
+  `--forks`, `--archived`, `--gone`, limited with `--owner URL`; `set --forks
+  --sync false` takes every fork out of `sync` and keeps it listed; `--dry`
+  prints the rows it would change and writes nothing (`refresh`
+  and `sync` keep the flags current, so a repo archived later is caught by
+  the next `set --archived --sync false`).
 - `rename OLD NEW`: `set OLD --name NEW` in two words (same output, same
   `set` line in the event log; JSON reports `command: rename`).
 - `workspace rename OLD NEW`: renames a global workspace file
@@ -342,13 +362,19 @@ dashboard with its dry-run setting on. Other commands ignore it.
   state and tree stored at the last sync, add or refresh. `--json` prints
   rows for scripts: `state` and `dirty` live, `stored_state` and
   `stored_dirty` from the file.
-- `refresh`: new repos are added with `sync: false` and offered in a picker
-  whose rows show name, day of the last push (`pushed_at`) and description
-  (`-y`: enabled and cloned); repos no longer listed get state `gone`,
-  nothing is deleted. The output then lists every new and gone repo as
-  `new NAME 2026-10-30 PATH` before the counts, the same under `--dry`. Names on a group's `removed` list are skipped and
-  counted; `--removed` puts them into the picker too, and the ones not
-  picked go back on the list. `esc` in the picker cancels the whole
+- `refresh`: single GitHub repos get their metadata re-read (fork, archived,
+  default branch, last push, description unless custom); nothing is added or
+  removed for them. For listed owners, new repos are added with `sync: false` and offered in a picker
+  whose rows show name, kind (`fork`, `archived`, `archived fork`, `-`), day
+  of the last push (`pushed_at`) and description (`-y`: enabled and cloned);
+  repos no longer listed get state `gone`, nothing is deleted. The output then
+  lists every new and gone repo as `new NAME fork 2026-10-30 PATH` before the
+  counts, the same under `--dry`. Names on a group's `removed` list are skipped and
+  counted; `--removed` puts them into the picker too, also when the group's
+  filter now excludes them (`remove --forks` switched `include_forks` off),
+  and the ones not picked go back on the list. A fork or archived repo the
+  group holds while its filter excludes the kind stays and is updated, not
+  marked `gone`. `esc` in the picker cancels the whole
   `refresh` (`cancelled, nothing changed`, exit 1): the file is not written,
   so the same repos are offered again next time. `enter` on nothing keeps
   them all unchecked; `set NAME --sync true` enables one later.

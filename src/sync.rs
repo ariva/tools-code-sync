@@ -353,6 +353,7 @@ pub fn run(
         ..Run::default()
     });
     let workers = o.concurrency.min(total.max(1));
+    let token = crate::github::token();
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
@@ -369,10 +370,19 @@ pub fn run(
                     };
                     let _ = tx.send(SyncEvent::Started(p.name.clone()));
                     let (out, decided) = execute(&p, &repo, &dir, o, ask);
+                    // what GitHub says now (archived, fork, last push, default branch), outside the lock
+                    let meta = if out.touched {
+                        crate::github::meta(&repo.url, token.as_deref())
+                    } else {
+                        None
+                    };
                     let mut w = ws.lock().unwrap();
                     if let Some(r) = w.find_repo_mut(&p.path) {
                         if let Some(d) = decided {
                             r.on_dirty = Some(d);
+                        }
+                        if let Some(a) = &meta {
+                            r.apply_meta(a);
                         }
                         r.state = out.state;
                         r.dirty = p.dirty; // the tree as seen when the plan was made
@@ -541,7 +551,12 @@ pub fn push(ws: &Workspace, plan: &[PushPlanned], tx: &Sender<SyncEvent>) -> Run
 /// One repo in a remove plan; `skip` says why it is left untouched.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RemovePlanned {
+    /// Row in the default `list` order.
+    pub no: usize,
     pub name: String,
+    pub group: Option<String>,
+    pub nickname: Option<String>,
+    pub url: String,
     pub path: String,
     /// The clone folder goes too (clean and not ahead of upstream).
     pub delete: bool,
@@ -555,7 +570,11 @@ pub fn remove_plan(ws: &Workspace, repos: &[&Repo], delete: bool) -> Vec<RemoveP
         .iter()
         .map(|r| {
             let mut p = RemovePlanned {
+                no: ws.list_no(&r.path),
                 name: r.name.clone(),
+                group: r.group.clone(),
+                nickname: r.nickname.clone(),
+                url: r.url.clone(),
                 path: r.path.clone(),
                 delete: false,
                 skip: None,

@@ -74,6 +74,35 @@ fn fixture_filters_and_merge() {
         removed: vec![],
         repos: vec![],
     };
+    // `refresh`: the filters decide, except for names offered again (`--removed`) and repos
+    // the group already holds (a fork kept by hand under include_forks = false stays, not gone)
+    let all_four = parse_repos(&json).unwrap();
+    fn names(v: &[ApiRepo]) -> Vec<&str> {
+        v.iter().map(|a| a.name.as_str()).collect()
+    }
+    assert_eq!(
+        names(&for_listing(all_four.clone(), Filters::default(), &[], &g)),
+        ["tools-procs", "tools-code-sync"]
+    );
+    assert_eq!(
+        names(&for_listing(
+            all_four.clone(),
+            Filters::default(),
+            &["forked".into()],
+            &g
+        )),
+        ["tools-procs", "tools-code-sync", "forked"]
+    );
+    let mut with_fork = g.clone();
+    with_fork.repos.push(code_sync::config::Repo::new(
+        "forked",
+        "https://github.com/ariva/forked",
+        "ariva/forked",
+    ));
+    assert_eq!(
+        names(&for_listing(all_four, Filters::default(), &[], &with_fork)),
+        ["tools-procs", "tools-code-sync", "forked"]
+    );
     let new = merge_listing(&mut g, &listed, "{host}/{owner}/{repo}", true);
     assert_eq!(new, vec!["tools-procs", "tools-code-sync"]);
     assert_eq!(g.repos[0].path, "github.com/ariva/tools-procs");

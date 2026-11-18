@@ -401,6 +401,18 @@ impl Description {
 }
 
 impl Repo {
+    /// What GitHub says about the repo, as a listing or `GET /repos/{owner}/{repo}` gives it;
+    /// a custom description stays.
+    pub fn apply_meta(&mut self, a: &crate::github::RepoInfo) {
+        self.fork = a.fork;
+        self.archived = a.archived;
+        self.default_branch = a.default_branch.clone();
+        self.pushed_at = a.pushed_at.clone();
+        if !self.description_custom {
+            self.description.short = a.description.clone().unwrap_or_default();
+        }
+    }
+
     pub fn new(name: &str, url: &str, path: &str) -> Repo {
         Repo {
             name: name.into(),
@@ -439,6 +451,15 @@ impl Repo {
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.name)
             .to_string()
+    }
+    /// `fork`, `archived`, `archived fork` or `-`: what GitHub says the repo is.
+    pub fn kind_label(&self) -> &'static str {
+        match (self.archived, self.fork) {
+            (true, true) => "archived fork",
+            (true, false) => "archived",
+            (false, true) => "fork",
+            (false, false) => "-",
+        }
     }
     pub fn hash8(&self) -> &str {
         self.update_hash
@@ -684,6 +705,15 @@ impl Workspace {
         } else {
             dir.join(&self.data.root)
         }
+    }
+    /// A repo's row in the default `list` order: the number `info`, `set`, `sync` take, the
+    /// `no.` column shows; 0 for an unknown path.
+    pub fn list_no(&self, path: &str) -> usize {
+        let mut rows: Vec<&Repo> = self.repos().collect();
+        Order::Group.sort(&mut rows);
+        rows.iter()
+            .position(|x| x.path == path)
+            .map_or(0, |i| i + 1)
     }
     pub fn repo_dir(&self, r: &Repo) -> PathBuf {
         self.root().join(&r.path)

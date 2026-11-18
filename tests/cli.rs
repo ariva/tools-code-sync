@@ -964,7 +964,11 @@ fn set_nickname_description_and_rename() {
         &["--dry", "move", "my first repo", "--into", "sub"],
     );
     assert!(m.contains("one -> sub/one"), "{m}");
-    assert!(csync(&home, &ws, &["--dry", "remove", "my first repo"]).contains("one"));
+    let plan = csync(&home, &ws, &["--dry", "remove", "my first repo"]);
+    assert!(
+        plan.contains("one") && plan.contains(" my first repo ") && plan.contains("entry only"),
+        "name, group, nickname, url, action: {plan}"
+    );
     // sort by nickname puts the unnamed one last; name wins over nickname wins over path
     assert_eq!(
         listed(&home, &ws, &["list", "--order", "nickname", "--desc"]),
@@ -1016,6 +1020,40 @@ fn set_nickname_description_and_rename() {
     let v: serde_json::Value =
         serde_json::from_str(&csync(&home, &ws, &["--json", "list", "two"])).unwrap();
     assert_eq!(v["data"]["repos"][0]["sync"], true);
+    // `--forks` selects like `remove --forks`: every repo flagged fork, no names needed
+    let file = home.join(".config/code-sync/workspaces/ws.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(
+        &file,
+        text.replacen("name = \"two\"\n", "name = \"two\"\nfork = true\n", 1),
+    )
+    .unwrap();
+    let out = csync(&home, &ws, &["set", "--forks", "--sync", "false"]);
+    assert!(out.contains("two") && !out.contains("one"), "{out}");
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
+    let sync_of = |n: &str| {
+        v["data"]["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == n)
+            .unwrap()["sync"]
+            .clone()
+    };
+    assert!(sync_of("two") == false && sync_of("one") == true, "{v}");
+    assert!(
+        !run(&home, &ws, &["set", "--sync", "false"])
+            .status
+            .success(),
+        "no names, no selector: nothing selected"
+    );
+    // --dry: the rows, nothing saved
+    csync(&home, &ws, &["--dry", "set", "two", "--sync", "true"]);
+    let v: serde_json::Value =
+        serde_json::from_str(&csync(&home, &ws, &["--json", "list", "two"])).unwrap();
+    assert_eq!(v["data"]["repos"][0]["sync"], false, "dry run saved: {v}");
+    csync(&home, &ws, &["set", "two", "--sync", "true"]);
     // rename, any repo; the old name still resolves through the path
     csync(&home, &ws, &["set", "one", "--name", "alt:alpha"]);
     assert!(csync(&home, &ws, &["list", "alt:alpha"]).contains("alt:alpha"));

@@ -243,7 +243,7 @@ impl App {
             facts: None,
             github: None,
             github_loading: false,
-            offline: std::env::var_os("CODE_SYNC_OFFLINE").is_some(),
+            offline: crate::github::offline(),
             quit: false,
             tx,
             rx,
@@ -920,7 +920,7 @@ impl App {
                 .and_then(|(n, _)| n.parse::<usize>().ok())
             {
                 let ws = self.ws.lock().unwrap();
-                let at = self.rows.iter().position(|p| list_no(&ws, p) == no);
+                let at = self.rows.iter().position(|p| ws.list_no(p) == no);
                 drop(ws);
                 if let Some(i) = at {
                     self.cursor = i;
@@ -1309,16 +1309,6 @@ impl Key {
             Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
         )
     }
-}
-
-/// A repo's row in the default `list` order: the number `info`, `set`, `sync` take and the
-/// `no.` column shows.
-pub fn list_no(ws: &Workspace, path: &str) -> usize {
-    let mut rows: Vec<&Repo> = ws.repos().collect();
-    Order::Group.sort(&mut rows);
-    rows.iter()
-        .position(|x| x.path == path)
-        .map_or(0, |i| i + 1)
 }
 
 /// Rows a page key jumps. ponytail: fixed, the reducer does not know the terminal height.

@@ -6,7 +6,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::app::{EDIT_FIELDS, list_no};
+use super::app::EDIT_FIELDS;
 use super::{App, clear_block};
 use crate::config::{self, State};
 use crate::info;
@@ -113,7 +113,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect) {
             };
             Row::new(
                 [
-                    Cell::from(list_no(&ws, &r.path).to_string()),
+                    Cell::from(ws.list_no(&r.path).to_string()),
                     Cell::from(if r.sync { "[x]" } else { "[ ]" }),
                 ]
                 .into_iter()
@@ -156,7 +156,7 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
         let ws = app.ws.lock().unwrap();
         (
             ws.repo_dir(&r),
-            list_no(&ws, &r.path),
+            ws.list_no(&r.path),
             config::registry_name(&ws.file),
             r.activity.unwrap_or(ws.opts(&app.global).activity()),
         )

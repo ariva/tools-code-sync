@@ -5,6 +5,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use code_sync::config::{
     self, Auth, Format, Global, Kind, OnDirty, Order, Repo, State, SyncMode, Workspace,
 };
+use code_sync::github::Target;
 use code_sync::{git, github, history, info, sync, tui};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -286,8 +287,19 @@ enum Cmd {
     /// Set a repo's name, nickname or description ("" clears)
     Set {
         /// Repos by name, nickname, path or group (several allowed, except with --name)
-        #[arg(required = true)]
         repos: Vec<String>,
+        /// Every fork (combinable with names and the other selectors)
+        #[arg(long)]
+        forks: bool,
+        /// Every archived repo
+        #[arg(long)]
+        archived: bool,
+        /// Repos no longer listed at their owner (state gone)
+        #[arg(long)]
+        gone: bool,
+        /// Only repos of this owner URL
+        #[arg(long, value_name = "URL")]
+        owner: Option<String>,
         /// New name, one repo only (refresh still knows the repo: it matches by URL)
         #[arg(long)]
         name: Option<String>,
@@ -663,6 +675,10 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
     if let Some(Cmd::Rename { repo, name }) = &mut cli.cmd {
         cli.cmd = Some(Cmd::Set {
             repos: vec![std::mem::take(repo)],
+            forks: false,
+            archived: false,
+            gone: false,
+            owner: None,
             name: Some(std::mem::take(name)),
             nickname: None,
             group: None,
@@ -847,12 +863,18 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             let rows: Vec<serde_json::Value> = ws
                 .repos()
                 .filter(|r| new.contains(&r.name))
-                .map(|r| serde_json::json!({"name": r.name, "path": r.path, "url": r.url}))
+                .map(|r| serde_json::json!({"name": r.name, "path": r.path, "url": r.url, "fork": r.fork, "archived": r.archived, "pushed_at": r.pushed_at}))
                 .collect();
             jset("new", &rows);
             if cli.dry {
                 for r in ws.repos().filter(|r| new.contains(&r.name)) {
-                    say!("{:<6} {:<40} {}", "add", r.name, r.path);
+                    say!(
+                        "{:<6} {:<40} {:<13} {}",
+                        "add",
+                        r.name,
+                        r.kind_label(),
+                        r.path
+                    );
                 }
                 return Ok(ok);
             }
@@ -1072,6 +1094,10 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
         Some(Cmd::Rename { .. }) => unreachable!("rewritten to `set --name` above"),
         Some(Cmd::Set {
             repos,
+            forks,
+            archived,
+            gone,
+            owner,
             name,
             nickname,
             group,
@@ -1096,7 +1122,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     "nothing to set: give --name, --nickname, --group, --description, --submodules, --sync, --active-days or --quiet-days"
                 );
             }
-            let keys = ws.resolve_repos(&repos)?;
+            let keys = select_paths(&ws, &repos, forks, archived, gone, owner.as_deref())?;
             if (name.is_some() || nickname.is_some()) && keys.len() != 1 {
                 bail!("--name and --nickname take exactly one repo");
             }
@@ -1165,6 +1191,9 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     r.description.short
                 );
             }
+            if cli.dry {
+                return Ok(ok); // the rows above are the plan; nothing written
+            }
             ws.save()?;
             for c in changes {
                 ws.log("set", &c);
@@ -1182,46 +1211,24 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
         }) => {
             let dry_run = cli.dry;
             let mut ws = open(&global)?;
-            if names.is_empty() && !forks && !archived && !gone {
-                bail!("nothing selected: give repo names, or --forks / --archived / --gone");
-            }
             let group_url = owner
                 .as_deref()
                 .map(|u| github::parse_url(u).map(|t| t.https_url()))
                 .transpose()?;
             let in_group = |g: &&config::Group| group_url.as_ref().is_none_or(|u| &g.url == u);
-            let keys = ws.resolve_repos(&names)?;
-            let selected: Vec<&Repo> = ws
-                .data
-                .groups
-                .iter()
-                .filter(in_group)
-                .flat_map(|g| g.repos.iter())
-                .filter(|r| {
-                    keys.contains(&r.path)
-                        || (forks && r.fork)
-                        || (archived && r.archived)
-                        || (gone && r.state == State::Gone)
-                })
-                .collect();
-            for (n, k) in names.iter().zip(&keys) {
-                if !selected.iter().any(|r| &r.path == k) {
-                    bail!(
-                        "{n:?} is not under owner {}",
-                        owner.as_deref().unwrap_or("?")
-                    );
-                }
-            }
-            let plan = sync::remove_plan(&ws, &selected, delete);
+            let paths = select_paths(&ws, &names, forks, archived, gone, owner.as_deref())?;
+            let selected: Vec<&Repo> = ws.repos().filter(|r| paths.contains(&r.path)).collect();
+            let mut plan = sync::remove_plan(&ws, &selected, delete);
             jset("plan", &plan);
             jset("skipped", plan.iter().filter(|p| p.skip.is_some()).count());
             if dry_run || !cli.quiet {
                 for p in &plan {
-                    match &p.skip {
-                        Some(why) => say!("{:<6} {:<40} {why}", "skip", p.name),
-                        None if p.delete => say!("{:<6} {:<40} {}", "delete", p.name, p.path),
-                        None => say!("{:<6} {:<40} entry only", "remove", p.name),
-                    }
+                    let (what, tail) = match &p.skip {
+                        Some(why) => ("skip", why.clone()),
+                        None if p.delete => ("delete", p.path.clone()),
+                        None => ("remove", "entry only".into()),
+                    };
+                    say!("{what:<6} {}  {tail}", remove_row(p));
                 }
             }
             if dry_run {
@@ -1239,14 +1246,48 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     std::process::ExitCode::from(1)
                 });
             }
-            if !yes
-                && !confirm(
-                    &format!("Remove {todo} repos from the workspace ({dels} folders deleted)?"),
-                    !delete,
-                )
-            {
-                return Ok(ok);
+            // every planned repo checked; unchecking keeps it (entry and folder)
+            if !yes {
+                let rows: Vec<(String, String)> = plan
+                    .iter()
+                    .filter(|p| p.skip.is_none())
+                    .map(|p| {
+                        let how = if p.delete {
+                            "delete folder"
+                        } else {
+                            "entry only"
+                        };
+                        (p.path.clone(), format!("{}  {how}", remove_row(p)))
+                    })
+                    .collect();
+                let all: Vec<String> = rows.iter().map(|(k, _)| k.clone()).collect();
+                let keep = pick(
+                    &format!(
+                        "{todo} repos to remove ({dels} folders deleted). [x] = remove; space unchecks a repo to keep it; enter shows the yes/no; esc cancels"
+                    ),
+                    rows,
+                    &all,
+                )?;
+                plan.retain(|p| p.skip.is_some() || keep.contains(&p.path));
+                if keep.is_empty() {
+                    if !cli.quiet {
+                        say!("nothing to remove");
+                    }
+                    return Ok(ok);
+                }
+                let dels = plan.iter().filter(|p| p.delete).count();
+                let q = match dels {
+                    0 => format!("Remove {} repos from the workspace?", keep.len()),
+                    _ => format!(
+                        "Remove {} repos from the workspace and delete {dels} clone folders?",
+                        keep.len()
+                    ),
+                };
+                if !confirm(&q, dels == 0) {
+                    return Ok(ok);
+                }
             }
+            let todo = plan.iter().filter(|p| p.skip.is_none()).count();
             // keep refresh / re-add from listing them again
             for g in ws.data.groups.iter_mut() {
                 if !in_group(&&*g) {
@@ -1513,23 +1554,20 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                 // one line per new / gone repo, with the day of its last push: a name alone
                 // does not say whether a repo is worth syncing
                 for r in ws.repos() {
-                    if new.contains(&r.name) {
-                        say!(
-                            "{:<6} {:<40} {:<10} {}",
-                            "new",
-                            r.name,
-                            pushed_day(r),
-                            r.path
-                        );
+                    let what = if new.contains(&r.name) {
+                        "new"
                     } else if r.state == State::Gone {
-                        say!(
-                            "{:<6} {:<40} {:<10} {}",
-                            "gone",
-                            r.name,
-                            pushed_day(r),
-                            r.path
-                        );
-                    }
+                        "gone"
+                    } else {
+                        continue;
+                    };
+                    say!(
+                        "{what:<6} {:<40} {:<13} {:<10} {}",
+                        r.name,
+                        r.kind_label(),
+                        pushed_day(r),
+                        r.path
+                    );
                 }
                 let hidden: usize = ws.data.groups.iter().map(|g| g.removed.len()).sum();
                 say!(
@@ -2014,6 +2052,18 @@ fn pick(msg: &str, rows: Vec<(String, String)>, preselected: &[String]) -> Resul
         .collect())
 }
 
+/// One `remove` plan / picker row: `#no  name  group  nickname  url`.
+fn remove_row(p: &sync::RemovePlanned) -> String {
+    format!(
+        "#{:<4} {:<36} {:<12} {:<12} {}",
+        p.no,
+        p.name,
+        p.group.as_deref().unwrap_or("-"),
+        p.nickname.as_deref().unwrap_or("-"),
+        p.url
+    )
+}
+
 /// The day of a listed repo's last push (`pushed_at` from GitHub), `-` when it gave none.
 fn pushed_day(r: &Repo) -> &str {
     r.pushed_at
@@ -2022,12 +2072,13 @@ fn pushed_day(r: &Repo) -> &str {
         .unwrap_or("-")
 }
 
-/// One picker / listing row for a repo the owner lists: name, day of the last push,
-/// description. A name alone says nothing about whether the repo is alive.
+/// One picker / listing row for a repo the owner lists: name, kind (`fork`, `archived`), day
+/// of the last push, description. A name alone says nothing about whether the repo is alive.
 fn listed_row(r: &Repo) -> String {
     format!(
-        "{:<40} {:<10} {}",
+        "{:<40} {:<13} {:<10} {}",
         r.name,
+        r.kind_label(),
         pushed_day(r),
         r.description.short
     )
@@ -2107,18 +2158,31 @@ fn init_url(
 ) -> Result<Vec<String>> {
     let t = github::parse_url(url)?;
     if let Some(repo) = &t.repo {
-        // ponytail: a single repo is not listed, so it never lands in forks/ or archived/.
-        let path = github::repo_path(opts.structure(), &t.host, &t.owner, repo, false, false);
-        let g = ws.group_mut(&t.https_url(), Kind::Single);
-        if g.repos.iter().any(|r| r.name == *repo) {
+        if ws
+            .group_mut(&t.https_url(), Kind::Single)
+            .repos
+            .iter()
+            .any(|r| r.name == *repo)
+        {
             return Ok(vec![]);
         }
-        let mut r = Repo::new(repo, &t.https_url(), &path);
+        // the metadata a listing would give (fork, archived, description, last push), so the
+        // repo lands in forks/ or archived/ and `remove --forks` finds it
+        let mut r = Repo::new(repo, &t.https_url(), "");
+        github::fetch_meta(&mut r, github::token().as_deref());
+        r.path = github::repo_path(
+            opts.structure(),
+            &t.host,
+            &t.owner,
+            repo,
+            r.archived,
+            r.fork,
+        );
         r.ssh_url = t.ssh_url();
         if url.starts_with("git@") || url.starts_with("ssh://") {
             r.auth = Some(Auth::Ssh);
         }
-        g.repos.push(r);
+        ws.group_mut(&t.https_url(), Kind::Single).repos.push(r);
         return Ok(vec![repo.clone()]);
     }
     if !t.is_github() {
@@ -2277,22 +2341,31 @@ fn do_refresh(
     for gi in 0..ws.data.groups.len() {
         let g = &ws.data.groups[gi];
         if !g.kind.is_listed() {
+            // single GitHub repos: their metadata is re-read, nothing is added or removed
+            for r in ws.data.groups[gi].repos.iter_mut() {
+                github::fetch_meta(r, token.as_deref());
+            }
             continue;
         }
         let t = github::parse_url(&g.url)?;
         let filters = g.filters.unwrap_or(opts.filters());
-        let repos = match g.kind {
-            Kind::GithubMine => github::list_mine(
-                token.as_deref().with_context(|| github::TOKEN_HINT)?,
-                filters,
-            )?,
-            _ => github::list_owner(&t.owner, token.as_deref(), filters)?.0,
+        // the whole listing; the filters are applied below, with two exceptions
+        let all = config::Filters {
+            include_archived: true,
+            include_forks: true,
+        };
+        let listing = match g.kind {
+            Kind::GithubMine => {
+                github::list_mine(token.as_deref().with_context(|| github::TOKEN_HINT)?, all)?
+            }
+            _ => github::list_owner(&t.owner, token.as_deref(), all)?.0,
         };
         let hidden = if removed {
             std::mem::take(&mut ws.data.groups[gi].removed)
         } else {
             vec![]
         };
+        let repos = github::for_listing(listing, filters, &hidden, &ws.data.groups[gi]);
         let added = github::merge_listing(&mut ws.data.groups[gi], &repos, &structure, yes);
         let g = &mut ws.data.groups[gi];
         for n in hidden {
@@ -2311,7 +2384,7 @@ fn do_refresh(
             .map(|r| (r.name.clone(), listed_row(r)))
             .collect();
         let keep = pick(
-            "New repos found (name, last push, description). Which to sync?",
+            "New repos found (name, kind, last push, description). Which to sync?",
             rows,
             &[],
         )?;
@@ -2485,9 +2558,7 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             return None;
         }
         // `github.com-work` style SSH host aliases are GitHub too
-        let t = github::parse_url(url)
-            .ok()
-            .filter(|t| t.host.starts_with("github.com"))?;
+        let t = github::parse_url(url).ok().filter(Target::github_api)?;
         let name = t.repo.clone()?;
         Some(
             github::repo(&t.owner, &name, token.as_deref()).map(|mut g| {
@@ -3185,6 +3256,46 @@ fn list_block(ws: &Workspace, global: &Global, rows: &[&Repo]) -> serde_json::Va
     serde_json::json!({
         "workspace": config::registry_name(&ws.file), "file": ws.file, "root": ws.root(), "repos": v
     })
+}
+
+/// The repos `set` and `remove` act on: `names` (name, nickname, path, group label) plus every
+/// fork / archived / gone repo when asked, all within `owner` when given. Nothing selected
+/// and a name outside the owner are errors.
+fn select_paths(
+    ws: &Workspace,
+    names: &[String],
+    forks: bool,
+    archived: bool,
+    gone: bool,
+    owner: Option<&str>,
+) -> Result<Vec<String>> {
+    if names.is_empty() && !forks && !archived && !gone {
+        bail!("nothing selected: give repo names, or --forks / --archived / --gone");
+    }
+    let group_url = owner
+        .map(|u| github::parse_url(u).map(|t| t.https_url()))
+        .transpose()?;
+    let keys = ws.resolve_repos(names)?;
+    let selected: Vec<String> = ws
+        .data
+        .groups
+        .iter()
+        .filter(|g| group_url.as_ref().is_none_or(|u| &g.url == u))
+        .flat_map(|g| g.repos.iter())
+        .filter(|r| {
+            keys.contains(&r.path)
+                || (forks && r.fork)
+                || (archived && r.archived)
+                || (gone && r.state == State::Gone)
+        })
+        .map(|r| r.path.clone())
+        .collect();
+    for (n, k) in names.iter().zip(&keys) {
+        if !selected.contains(k) {
+            bail!("{n:?} is not under owner {}", owner.unwrap_or("?"));
+        }
+    }
+    Ok(selected)
 }
 
 /// The repos `words` select (all when empty), in `--order`, reversed with `desc`. A row stays

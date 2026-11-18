@@ -20,6 +20,10 @@ impl Target {
     pub fn is_github(&self) -> bool {
         self.host == "github.com"
     }
+    /// Served by the GitHub API: `github.com` and `github.com-work` style SSH host aliases.
+    pub fn github_api(&self) -> bool {
+        self.host.starts_with("github.com")
+    }
     pub fn https_url(&self) -> String {
         match &self.repo {
             Some(r) => format!("https://{}/{}/{}", self.host, self.owner, r),
@@ -58,6 +62,32 @@ pub fn parse_url(s: &str) -> Result<Target> {
 }
 
 /// `GITHUB_TOKEN`, `GH_TOKEN`, then `gh auth token` when `gh` exists. Never stored.
+/// `CODE_SYNC_OFFLINE` set: no request that a command can do without (tests, air-gapped runs).
+pub fn offline() -> bool {
+    std::env::var_os("CODE_SYNC_OFFLINE").is_some()
+}
+
+/// `GET /repos/{owner}/{repo}` for a repo URL, `None` offline, for another host, or when the
+/// request fails (private repo without a token, no network, rate limit): best effort.
+pub fn meta(url: &str, token: Option<&str>) -> Option<RepoInfo> {
+    if offline() {
+        return None;
+    }
+    let t = parse_url(url).ok().filter(Target::github_api)?;
+    repo(&t.owner, t.repo.as_deref()?, token).ok()
+}
+
+/// A single repo's GitHub metadata into its entry: what a listing gives the listed ones.
+pub fn fetch_meta(r: &mut crate::config::Repo, token: Option<&str>) -> bool {
+    match meta(&r.url, token) {
+        Some(a) => {
+            r.apply_meta(&a);
+            true
+        }
+        None => false,
+    }
+}
+
 pub fn token() -> Option<String> {
     for k in ["GITHUB_TOKEN", "GH_TOKEN"] {
         if let Ok(v) = std::env::var(k)
@@ -213,10 +243,33 @@ pub fn parse_repos(json: &str) -> Result<Vec<ApiRepo>> {
     Ok(serde_json::from_str(json)?)
 }
 
+pub fn passes(f: Filters, r: &ApiRepo) -> bool {
+    (f.include_archived || !r.archived) && (f.include_forks || !r.fork)
+}
+
 pub fn apply_filters(repos: Vec<ApiRepo>, f: Filters) -> Vec<ApiRepo> {
-    repos
-        .into_iter()
-        .filter(|r| (f.include_archived || !r.archived) && (f.include_forks || !r.fork))
+    repos.into_iter().filter(|r| passes(f, r)).collect()
+}
+
+/// What `refresh` hands `merge_listing` out of the owner's full listing: repos the group's
+/// filters allow, the `keep` names (`--removed` offers them again although a filter may now
+/// exclude them: `remove --forks` switched it off), and repos the group already holds, so a
+/// fork kept by hand under `include_forks = false` is updated, not marked gone.
+pub fn for_listing(
+    all: Vec<ApiRepo>,
+    f: Filters,
+    keep: &[String],
+    group: &crate::config::Group,
+) -> Vec<ApiRepo> {
+    all.into_iter()
+        .filter(|a| {
+            passes(f, a)
+                || keep.contains(&a.name)
+                || group
+                    .repos
+                    .iter()
+                    .any(|r| r.url.eq_ignore_ascii_case(&a.html_url) || r.name == a.name)
+        })
         .collect()
 }
 

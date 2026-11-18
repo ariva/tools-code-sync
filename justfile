@@ -21,8 +21,9 @@ lint:
     cargo clippy --all-targets -- -D warnings
 
 # integration tests: config, git (temp bare repo), github (fixtures), sync, tui reducer; no network
+# (CODE_SYNC_OFFLINE keeps sync / add / refresh / the popup from asking GitHub)
 test:
-    cargo test
+    CODE_SYNC_OFFLINE=1 cargo test
 
 # everything CI runs
 check: lint test

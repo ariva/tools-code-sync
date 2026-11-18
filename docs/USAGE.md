@@ -47,7 +47,7 @@ code-sync info 3 lab            # by number (row in `list`) or group; --local sk
 code-sync info https://github.com/example-corp/alpha   # a URL outside the workspace: GitHub facts only
 code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
 code-sync push                  # repos ahead of upstream (state `ahead`), plain push; per repo: `push NAME +N`, its commits, `Push [NAME] (N commits)?` (-y: all)
-code-sync refresh               # re-list owners: new repos go into a picker (name, last push, description; esc cancels, nothing written), gone ones get state gone
+code-sync refresh               # re-list owners: new repos go into a picker (name, kind fork | archived, last push, description; esc cancels, nothing written), gone ones get state gone
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
 code-sync -s; code-sync -l      # short forms: -I init -a add -m move -s sync -p push -l list -i info -S status -r refresh -H history -u update -f faq
@@ -77,6 +77,7 @@ $ code-sync move "main app" --into vendor
 $ code-sync set alpha --nickname ""          # clear it
 $ code-sync set alpha --submodules false     # no `git submodule update --init --recursive` after its clone / pull (default true)
 $ code-sync set alpha --sync false           # leave it out of `sync` (the picker checkbox); --sync true puts it back
+$ code-sync set --forks --archived --sync false   # every fork and archived repo stays listed, `sync` skips them (--owner URL narrows)
 $ code-sync set alpha --active-days 30 --quiet-days 180   # this repo's own thresholds for `info`'s active | quiet | stale (default: settings, 90 / 365)
 $ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow
@@ -233,14 +234,22 @@ runs take the default shown in brackets.
 
 ```
 $ code-sync --dry remove --forks --owner https://github.com/example-corp --delete
-delete fork-one                        example-corp/forks/fork-one
-delete fork-two                        example-corp/forks/fork-two
-skip   fork-three                      local changes ~2
+delete #12   fork-one       forks  -  https://github.com/example-corp/fork-one  example-corp/forks/fork-one
+delete #13   fork-two       forks  -  https://github.com/example-corp/fork-two  example-corp/forks/fork-two
+skip   #14   fork-three     forks  -  https://github.com/example-corp/fork-three  local changes ~2
 ...
 $ code-sync remove --forks --owner https://github.com/example-corp --delete
-Remove 9 repos from the workspace (8 folders deleted)? [y/N] y
-9 repos removed, 8 folders deleted, 1 skipped
+? 9 repos to remove (8 folders deleted). [x] = remove; space unchecks a repo to keep it; enter shows the yes/no; esc cancels
+> [x] #12   fork-one       forks  -  https://github.com/example-corp/fork-one  delete folder
+  [ ] #13   fork-two       forks  -  https://github.com/example-corp/fork-two  delete folder
+  ...
+? Remove 8 repos from the workspace and delete 7 clone folders? [y/N] y
+8 repos removed, 7 folders deleted, 1 skipped
 ```
+
+Every row starts checked; `space` unchecks a repo you want to keep, `enter`
+takes the selection to a yes/no with the count (default yes without
+`--delete`, no with it), `esc` cancels. `-y` skips both questions.
 
 Without `--delete` only the entries go. Dirty or ahead folders are skipped
 whole. `--forks` / `--archived` also turn the group's `include_*` off, and
