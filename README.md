@@ -610,5 +610,10 @@ just --list     # build, release, install (cargo install + code-sync update), re
 
 Without `just`: `cargo test`, `cargo clippy --all-targets`.
 
+`rust-toolchain.toml` pins the toolchain (stable 1.100.0 with `rustfmt` and
+`clippy`), so `cargo fmt --check` and `clippy -D warnings` mean the same on
+every machine; rustup installs it on first use. Bump the pin with the next
+stable once `just check` passes on it.
+
 See `docs/ARCHITECTURE.md`. Worked examples: `docs/USAGE.md`; common
 questions: `docs/FAQ.md`.

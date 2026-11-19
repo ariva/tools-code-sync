@@ -233,6 +233,8 @@ others continue.
 
 ## Checks outside cargo
 
+`rust-toolchain.toml` pins stable 1.100.0 (`rustfmt`, `clippy`, minimal profile): one toolchain for `just check`, the install and CI, so a clippy lint that lands in a newer stable does not fail a build elsewhere first.
+
 `docker/completions/` builds both binaries in a `rust` image and runs the
 generated bash, zsh and fish scripts in the real shells against
 `cases.txt` (`just test-completions`); `docker/README.md` has the
