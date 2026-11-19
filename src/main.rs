@@ -477,7 +477,7 @@ enum Cmd {
     Select,
     /// Terminal dashboard (same as running without a command)
     Tui,
-    /// Registered workspaces: list (the default), default, rename; also bare `-w`
+    /// Registered workspaces: pick one for the dashboard (bare `-w` in a terminal), list (`-w -l`), default, rename
     Workspace {
         #[command(subcommand)]
         cmd: Option<WsCmd>,
@@ -564,7 +564,7 @@ impl Shell {
 
 #[derive(Subcommand)]
 enum WsCmd {
-    /// Every registered workspace with its id, name, root (the default: `code-sync -w`, `-w -l`)
+    /// Every registered workspace with its id, name, root (`-w -l`; a bare `-w` in a terminal picks one for the dashboard)
     #[command(short_flag = 'l')]
     List {
         /// Ids and names only, one per line (what shell completion offers after -w)
@@ -667,7 +667,10 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
     // clean, and -Q is quiet.
     let data_only = matches!(
         cli.cmd,
-        None | Some(Cmd::Tui) | Some(Cmd::Select) | Some(Cmd::Completions { .. })
+        None | Some(Cmd::Tui)
+            | Some(Cmd::Select)
+            | Some(Cmd::Completions { .. })
+            | Some(Cmd::Workspace { cmd: None })
     ) || matches!(cli.cmd, Some(Cmd::Log { path: true, .. }));
     if !cli.json && !cli.quiet && !data_only && std::io::stdout().is_terminal() {
         println!("{VERSION_LINE}\n");
@@ -1687,6 +1690,22 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             say!("config    {}", target.display());
             Ok(ok)
         }
+        // bare `-w` in a terminal: pick a workspace (the current one, else the default,
+        // preselected) and open its dashboard; `-w -l`, `--json` and pipes list
+        Some(Cmd::Workspace { cmd: None }) if tty() && !cli.json => {
+            let current = config::resolve_explicit(&global, None, None, &cwd)
+                .ok()
+                .flatten()
+                .or_else(|| config::default_workspace(&global));
+            let f = pick_workspace(
+                &global,
+                "Which workspace? (enter opens its dashboard, esc cancels)",
+                current.as_deref(),
+            )?;
+            *WS_FILE.lock().unwrap() = Some(f.clone());
+            tui::run(Workspace::load(&f)?, global, cli.dry)?;
+            Ok(ok)
+        }
         Some(Cmd::Workspace {
             cmd: None | Some(WsCmd::List { names: false }),
         }) => {
@@ -2048,18 +2067,38 @@ fn answered<T>(r: Result<T, inquire::InquireError>, fallback: T) -> T {
 /// (default preselected, `enter` picks, `esc` cancels); `silent` (`--json`, `-Q`) and pipes
 /// take the default as before.
 fn choose_workspace(global: &Global, silent: bool) -> Result<PathBuf> {
-    let files: Vec<PathBuf> = global
-        .workspaces
-        .iter()
-        .filter_map(|w| config::registry_file(w))
-        .filter(|f| f.is_file())
-        .collect();
+    let files = registered_files(global);
     let default = config::default_workspace(global);
     if files.len() <= 1 || silent || !tty() {
         return default
             .or_else(|| files.first().cloned())
             .ok_or_else(config::no_workspace);
     }
+    pick_workspace(
+        global,
+        "Which workspace? (not inside one; enter picks, esc cancels)",
+        default.as_deref(),
+    )
+}
+
+/// Registered workspace files that exist, registry order.
+fn registered_files(global: &Global) -> Vec<PathBuf> {
+    global
+        .workspaces
+        .iter()
+        .filter_map(|w| config::registry_file(w))
+        .filter(|f| f.is_file())
+        .collect()
+}
+
+/// The picker over the registered workspaces: `name  root  (default)`, cursor on `at` (else
+/// the first), `enter` picks, `esc` cancels. Needs a terminal.
+fn pick_workspace(global: &Global, msg: &str, at: Option<&Path>) -> Result<PathBuf> {
+    let files = registered_files(global);
+    if files.is_empty() {
+        return Err(config::no_workspace());
+    }
+    let default = config::default_workspace(global);
     let labels: Vec<String> = files
         .iter()
         .map(|f| {
@@ -2077,17 +2116,13 @@ fn choose_workspace(global: &Global, silent: bool) -> Result<PathBuf> {
             )
         })
         .collect();
-    let at = default
-        .as_ref()
+    let at = at
         .and_then(|d| files.iter().position(|f| f == d))
         .unwrap_or(0);
     plain_prompts();
-    let picked = inquire::Select::new(
-        "Which workspace? (not inside one; enter picks, esc cancels)",
-        labels.clone(),
-    )
-    .with_starting_cursor(at)
-    .prompt();
+    let picked = inquire::Select::new(msg, labels.clone())
+        .with_starting_cursor(at)
+        .prompt();
     let l = match picked {
         Err(inquire::InquireError::OperationCanceled) => bail!("cancelled, nothing changed"),
         r => answered(r, labels[at].clone()),

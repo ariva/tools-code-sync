@@ -51,7 +51,8 @@ code-sync refresh               # re-list owners: new repos go into a picker (na
 code-sync history               # last runs
 code-sync faq                   # common questions and the command that answers each; `faq token` filters, `faq 2.3` picks one
 code-sync -s; code-sync -l      # short forms: -I init -a add -m move -s sync -p push -l list -i info -S status -r refresh -H history -u update -f faq
-code-sync -w                    # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
+code-sync -w                    # pick a workspace (current or default preselected), enter opens its dashboard; `--json -w` or a pipe lists instead
+code-sync -w -l                 # the registered workspaces with their ids (r1, s1, s2: first letter + number); same as `workspace list`, `-w -l`
 code-sync -w -a s1              # `workspace activate s1` (= `default`, `-w -d s1`): the one used outside their folders; `-w -r old new` renames
 code-sync -w s1 -l              # with a name or id, -w selects: an id works wherever a name does
 code-sync -c                    # where the files are: settings, workspaces dir, current workspace + history + log, default (= `config`)
@@ -60,6 +61,27 @@ code-sync log                   # the event log (what changed, when): last 20 li
 
 A dirty repo met for the first time asks: `f` fetch only (default), `s`
 stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
+
+## Workspaces
+
+Inside a workspace folder (any depth) every command uses that workspace.
+Elsewhere `-w` picks one, before the command:
+
+```
+$ code-sync -w -l                       # every workspace: id, name, root, repos; * default, > current
+*  l1   lab                  /home/me/work/lab            41 repos
+ > v1   vendor               /home/me/work/vendor         12 repos
+$ code-sync -w vendor sync              # by name (the file's stem, as -w -l shows it; quote a name with spaces)
+$ code-sync -w v1 list                  # by id (first letter + number, stable)
+$ code-sync -w ~/oss status             # by folder (holds a code-sync.toml)
+$ code-sync -w vendor                   # name and no command: that workspace's dashboard
+$ code-sync -w                          # no name, no command: picker (current or default preselected), enter opens the dashboard
+$ code-sync -w -a vendor                # make vendor the default (= workspace activate / default / -w -d)
+```
+
+Outside every workspace folder without `-w`: a terminal shows the picker with
+the default preselected; one registered workspace is used as is; `--json`,
+`-Q` or a pipe take the default, so scripts never wait.
 
 ## Names, nicknames, groups, descriptions
 

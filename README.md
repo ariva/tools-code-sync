@@ -97,9 +97,11 @@ Short forms: `-I` init, `-a` add, `-m` move, `-s` sync, `-p` push, `-l`
 list, `-i` info, `-S` status, `-r` refresh, `-H` history, `-u` update, `-f`
 faq, `-C` completions (`-C bash`).
 `code-sync -s alpha` is `code-sync sync alpha`. A bare `-w` (no name
-after it) is the `workspace` command, whose subcommands have short forms
-too: `-w` or `-w -l` list, `-w -d NAME` / `-w -a NAME` default (activate),
-`-w -r OLD NEW` rename. With a name, `-w` stays the selector: `-w lab -l`
+after it) is the `workspace` command: in a terminal it shows the picker
+(current workspace preselected, else the default; `enter` opens that
+workspace's dashboard, `esc` cancels), under `--json` or a pipe it lists.
+The subcommands have short forms too: `-w -l` list, `-w -d NAME` /
+`-w -a NAME` default (activate), `-w -r OLD NEW` rename. With a name, `-w` stays the selector: `-w lab -l`
 lists workspace `lab`.
 
 Shell completion offers workspace names and ids after `-w`,
