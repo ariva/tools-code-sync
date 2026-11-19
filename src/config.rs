@@ -1023,23 +1023,52 @@ pub fn registry_ids(global: &Global) -> Vec<String> {
 /// `config` = `--config FILE`; `name` = `-w PATH|NAME|ID`; else walk up from cwd to a local
 /// `code-sync.toml`, else the registered workspace whose root holds cwd (the deepest one), else
 /// the default.
+/// The workspace file a command uses: `--config`, `-w`, the tree `cwd` is in, else the default.
 pub fn resolve(
     global: &Global,
     config: Option<&Path>,
     name: Option<&str>,
     cwd: &Path,
 ) -> Result<PathBuf> {
+    match resolve_explicit(global, config, name, cwd)? {
+        Some(f) => Ok(f),
+        None => default_workspace(global).ok_or_else(no_workspace),
+    }
+}
+
+/// The registry's default workspace file, when it exists.
+pub fn default_workspace(global: &Global) -> Option<PathBuf> {
+    global
+        .default_workspace
+        .as_ref()
+        .and_then(|d| registry_file(d))
+        .filter(|f| f.is_file())
+}
+
+pub fn no_workspace() -> anyhow::Error {
+    anyhow!("no workspace here: run `code-sync init` (or `init --local`), or give `-w <workspace>`")
+}
+
+/// `resolve` without the default: `None` when only the registry's default (or a choice among
+/// the registered workspaces) is left.
+pub fn resolve_explicit(
+    global: &Global,
+    config: Option<&Path>,
+    name: Option<&str>,
+    cwd: &Path,
+) -> Result<Option<PathBuf>> {
     if let Some(c) = config {
-        return Ok(c.to_path_buf());
+        return Ok(Some(c.to_path_buf()));
     }
     if let Some(n) = name {
         let p = Path::new(n);
         if p.is_dir() {
             return workspace_in(p)
+                .map(Some)
                 .ok_or_else(|| anyhow!("{}: no code-sync.toml or code-sync.json", n));
         }
         if p.is_file() {
-            return Ok(p.to_path_buf());
+            return Ok(Some(p.to_path_buf()));
         }
         let mut hits: Vec<&PathBuf> = global
             .workspaces
@@ -1058,24 +1087,13 @@ pub fn resolve(
         }
         return match hits.len() {
             1 => registry_file(hits[0])
+                .map(Some)
                 .ok_or_else(|| anyhow!("{}: registered but no marker file", hits[0].display())),
             0 => bail!("workspace {n:?} not registered; see `code-sync workspace list`"),
             _ => bail!("workspace name {n:?} is ambiguous; give the path"),
         };
     }
-    if let Some(f) = find_workspace(cwd) {
-        return Ok(f);
-    }
-    if let Some(f) = workspace_around(global, cwd) {
-        return Ok(f);
-    }
-    if let Some(d) = &global.default_workspace
-        && let Some(f) = registry_file(d)
-        && f.is_file()
-    {
-        return Ok(f);
-    }
-    bail!("no workspace here: run `code-sync init` (or `init --local`), or give `-w <workspace>`")
+    Ok(find_workspace(cwd).or_else(|| workspace_around(global, cwd)))
 }
 
 /// Lexical `.`/`..` folding on an absolute path (the target of a move may not exist yet,

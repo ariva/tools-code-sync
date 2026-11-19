@@ -676,12 +676,16 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
     let cwd = std::env::current_dir()?;
     let ok = std::process::ExitCode::SUCCESS;
     let open = |global: &Global| -> Result<Workspace> {
-        let f = config::resolve(
+        // outside every workspace tree: a terminal gets the picker, scripts the default
+        let f = match config::resolve_explicit(
             global,
             cli.config.as_deref(),
             cli.workspace.as_deref(),
             &cwd,
-        )?;
+        )? {
+            Some(f) => f,
+            None => choose_workspace(global, cli.json || cli.quiet)?,
+        };
         *WS_FILE.lock().unwrap() = Some(f.clone());
         Workspace::load(&f)
     };
@@ -2038,6 +2042,58 @@ fn answered<T>(r: Result<T, inquire::InquireError>, fallback: T) -> T {
         }
         Err(_) => fallback,
     }
+}
+
+/// Which registered workspace when `cwd` is in none of them: the only one, else the picker
+/// (default preselected, `enter` picks, `esc` cancels); `silent` (`--json`, `-Q`) and pipes
+/// take the default as before.
+fn choose_workspace(global: &Global, silent: bool) -> Result<PathBuf> {
+    let files: Vec<PathBuf> = global
+        .workspaces
+        .iter()
+        .filter_map(|w| config::registry_file(w))
+        .filter(|f| f.is_file())
+        .collect();
+    let default = config::default_workspace(global);
+    if files.len() <= 1 || silent || !tty() {
+        return default
+            .or_else(|| files.first().cloned())
+            .ok_or_else(config::no_workspace);
+    }
+    let labels: Vec<String> = files
+        .iter()
+        .map(|f| {
+            let root = Workspace::load(f)
+                .map(|w| w.root().display().to_string())
+                .unwrap_or_default();
+            format!(
+                "{:<20} {root}{}",
+                config::registry_name(f),
+                if default.as_ref() == Some(f) {
+                    "  (default)"
+                } else {
+                    ""
+                }
+            )
+        })
+        .collect();
+    let at = default
+        .as_ref()
+        .and_then(|d| files.iter().position(|f| f == d))
+        .unwrap_or(0);
+    plain_prompts();
+    let picked = inquire::Select::new(
+        "Which workspace? (not inside one; enter picks, esc cancels)",
+        labels.clone(),
+    )
+    .with_starting_cursor(at)
+    .prompt();
+    let l = match picked {
+        Err(inquire::InquireError::OperationCanceled) => bail!("cancelled, nothing changed"),
+        r => answered(r, labels[at].clone()),
+    };
+    let i = labels.iter().position(|x| *x == l).unwrap_or(at);
+    Ok(files[i].clone())
 }
 
 fn confirm(msg: &str, default: bool) -> bool {

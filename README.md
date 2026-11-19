@@ -57,8 +57,12 @@ code-sync --dry sync                                      # the plan only; --dry
 
 `init` writes `~/.config/code-sync/settings.toml` (once) and
 `~/.config/code-sync/workspaces/<folder>.toml` (the repo list and sync state,
-`root` = the folder; a second folder of the same name gets `<folder>-2.toml`). Every later command finds it as the default workspace
-from anywhere. Prefer the file next to the code? `code-sync init --local`
+`root` = the folder; a second folder of the same name gets `<folder>-2.toml`). Inside that folder
+tree every command finds it. Outside every workspace tree a terminal gets a
+picker over the registered workspaces (the default preselected, `enter` picks,
+`esc` cancels); with one registered workspace that one is used, and `--json`,
+`-Q` or a pipe take the default (the only one when there is one) without
+asking; `-w NAME` skips all that. Prefer the file next to the code? `code-sync init --local`
 puts `code-sync.toml` in the folder instead; commands run inside that tree
 find it by walking up.
 
@@ -445,7 +449,7 @@ defaults, built-in defaults.
 ```toml
 version = 1
 workspaces = ["/home/me/.config/code-sync/workspaces/src.toml", "/home/me/oss/code-sync.toml"]
-default_workspace = "/home/me/.config/code-sync/workspaces/src.toml"   # when cwd is outside every --local tree
+default_workspace = "/home/me/.config/code-sync/workspaces/src.toml"   # preselected in the picker when cwd is outside every workspace tree; taken as is by scripts
 
 [defaults]
 format = "toml"               # format of new workspace files

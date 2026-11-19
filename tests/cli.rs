@@ -167,10 +167,10 @@ fn init_local_is_found_by_walking_up() {
     let out = csync(&home, &ws.join("one"), &["sync"]);
     assert!(out.contains("2 repos"), "{out}");
     assert!(ws.join("code-sync.history.json").is_file());
-    // no default, nothing to walk up to -> clear error
-    let out = run(&home, tmp.path(), &["add", "x"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("no workspace"));
+    // no default, nothing to walk up to, but one registered workspace: that one is used
+    // (a terminal with several would get the picker; a pipe takes the default)
+    let out = csync(&home, tmp.path(), &["list"]);
+    assert!(out.contains(" one ") && out.contains(" two "), "{out}");
 }
 
 #[test]
