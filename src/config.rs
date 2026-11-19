@@ -77,7 +77,7 @@ impl OnDirty {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum State {
     #[default]
@@ -91,6 +91,7 @@ pub enum State {
     Behind,
     /// Legacy: the working tree used to be a state. Mapped to `up-to-date` + `dirty = true`
     /// when a file is loaded; never written again.
+    #[value(skip)]
     Dirty,
     Diverged,
     Missing,

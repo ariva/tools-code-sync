@@ -18,13 +18,15 @@ all  | code-sync init --local --| +--root -local
 all  | code-sync add --| +--mine +--depth +--include-archived +--include-forks +--structure +--no-submodules +--yes
 all  | code-sync refresh --| +--removed +--yes
 all  | code-sync list --| +--all +--all-workspaces +--order +--asc +--desc +--full
-all  | code-sync set a --| +--name +--nickname +--group +--description +--submodules +--sync +--active-days +--quiet-days +--forks +--archived +--gone +--owner
+all  | code-sync set a --| +--name +--nickname +--group +--description +--submodules +--sync +--active-days +--quiet-days +--forks +--archived +--gone +--state +--verdict +--owner
+all  | code-sync set --state | +error +gone +behind +up-to-date
+all  | code-sync set --verdict | +active +quiet +stale
 all  | code-sync list --order         | +group +name +nickname +state +synced +commit +path +url +file
 all  | code-sync ls --| +--all
 all  | code-sync l| +list +ls
 all  | code-sync move a --| +--into +--to +--into-workspace +--yes
 all  | code-sync move a b --| +--into-workspace +--yes
-all  | code-sync remove --| +--forks +--archived +--gone +--owner +--delete +--yes
+all  | code-sync remove --| +--forks +--archived +--gone +--state +--verdict +--owner +--delete +--yes
 all  | code-sync add x --| +--depth +--yes
 
 # the daily commands

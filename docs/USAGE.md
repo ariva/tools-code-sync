@@ -65,7 +65,7 @@ stash/pull/pop, `k` skip. The answer is stored per repo (`on_dirty`).
 
 ```
 $ code-sync set alpha --nickname "main app" --description "Customer-facing service"
-alpha                                    main app             Customer-facing service
+#1  yes  -  alpha  main app  Customer-facing service
 $ code-sync list --full
 no.  sync group name   nickname  state        verdict tree  last synced          local commit     path   url                                    description
 1    yes  -     alpha  main app  up-to-date   active  clean 2026-10-15T17:05:48Z 2026-10-15 17:05 alpha  https://github.com/example-corp/alpha  Customer-facing service
@@ -78,6 +78,8 @@ $ code-sync set alpha --nickname ""          # clear it
 $ code-sync set alpha --submodules false     # no `git submodule update --init --recursive` after its clone / pull (default true)
 $ code-sync set alpha --sync false           # leave it out of `sync` (the picker checkbox); --sync true puts it back
 $ code-sync set --forks --archived --sync false   # every fork and archived repo stays listed, `sync` skips them (--owner URL narrows)
+$ code-sync set --verdict stale --sync false      # nothing pushed for a year: keep listed, stop syncing (--verdict quiet, --state error, ... combinable)
+$ code-sync set --state error --sync false        # repos whose last sync failed
 $ code-sync set alpha --active-days 30 --quiet-days 180   # this repo's own thresholds for `info`'s active | quiet | stale (default: settings, 90 / 365)
 $ code-sync rename old-tool "alt:tool"       # = set old-tool --name "alt:tool"; refresh still knows it (matched by URL)
 $ code-sync workspace rename lab research    # workspace file, history and registry follow

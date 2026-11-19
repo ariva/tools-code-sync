@@ -1030,6 +1030,33 @@ fn set_nickname_description_and_rename() {
     .unwrap();
     let out = csync(&home, &ws, &["set", "--forks", "--sync", "false"]);
     assert!(out.contains("two") && !out.contains("one"), "{out}");
+    // by verdict (both clones were committed just now: active) and by stored state
+    let out = csync(
+        &home,
+        &ws,
+        &["--dry", "set", "--verdict", "active", "--sync", "false"],
+    );
+    assert!(out.contains("one") && out.contains("two"), "{out}");
+    assert!(
+        !csync(
+            &home,
+            &ws,
+            &["--dry", "set", "--verdict", "stale", "--sync", "false"]
+        )
+        .contains("one")
+    );
+    let out = csync(
+        &home,
+        &ws,
+        &["--dry", "set", "--state", "up-to-date", "--sync", "false"],
+    );
+    assert!(out.contains("one") && out.contains("two"), "{out}");
+    assert!(
+        !run(&home, &ws, &["set", "--state", "dirty", "--sync", "false"])
+            .status
+            .success(),
+        "legacy state is not a value"
+    );
     let v: serde_json::Value =
         serde_json::from_str(&csync(&home, &ws, &["--json", "list"])).unwrap();
     let sync_of = |n: &str| {

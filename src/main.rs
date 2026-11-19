@@ -1,7 +1,7 @@
 // `code-sync` / `csync`: CLI entry. Resolves the workspace, dispatches commands.
 
 use anyhow::{Context, Result, bail};
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use code_sync::config::{
     self, Auth, Format, Global, Kind, OnDirty, Order, Repo, State, SyncMode, Workspace,
 };
@@ -215,6 +215,40 @@ struct Cli {
     cmd: Option<Cmd>,
 }
 
+/// What `set` and `remove` act on besides names: flags from GitHub, the stored state, the
+/// activity verdict; all within one owner when `--owner` is given. Combinable.
+#[derive(Args, Debug, Default, Clone)]
+pub struct Selectors {
+    /// Every fork (`remove`: also turns include_forks off for the group)
+    #[arg(long)]
+    forks: bool,
+    /// Every archived repo (`remove`: also turns include_archived off for the group)
+    #[arg(long)]
+    archived: bool,
+    /// Repos no longer listed at their owner (= --state gone)
+    #[arg(long)]
+    gone: bool,
+    /// Repos in this stored state (repeatable): `--state error --state diverged`
+    #[arg(long, value_enum, value_name = "STATE")]
+    state: Vec<State>,
+    /// Repos with this activity verdict, as `list` shows it (repeatable)
+    #[arg(long, value_name = "VERDICT", value_parser = ["active", "quiet", "stale", "archived", "unknown"])]
+    verdict: Vec<String>,
+    /// Only repos of this owner URL
+    #[arg(long, value_name = "URL")]
+    owner: Option<String>,
+}
+
+impl Selectors {
+    fn any(&self) -> bool {
+        self.forks
+            || self.archived
+            || self.gone
+            || !self.state.is_empty()
+            || !self.verdict.is_empty()
+    }
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Set up config: global settings plus a workspace for this folder (made the default)
@@ -288,18 +322,8 @@ enum Cmd {
     Set {
         /// Repos by name, nickname, path or group (several allowed, except with --name)
         repos: Vec<String>,
-        /// Every fork (combinable with names and the other selectors)
-        #[arg(long)]
-        forks: bool,
-        /// Every archived repo
-        #[arg(long)]
-        archived: bool,
-        /// Repos no longer listed at their owner (state gone)
-        #[arg(long)]
-        gone: bool,
-        /// Only repos of this owner URL
-        #[arg(long, value_name = "URL")]
-        owner: Option<String>,
+        #[command(flatten)]
+        sel: Selectors,
         /// New name, one repo only (refresh still knows the repo: it matches by URL)
         #[arg(long)]
         name: Option<String>,
@@ -336,18 +360,8 @@ enum Cmd {
     Remove {
         /// Repo names or paths
         names: Vec<String>,
-        /// Every fork (also turns include_forks off for the group, so refresh keeps them out)
-        #[arg(long)]
-        forks: bool,
-        /// Every archived repo (also turns include_archived off for the group)
-        #[arg(long)]
-        archived: bool,
-        /// Repos no longer listed at their owner (state gone)
-        #[arg(long)]
-        gone: bool,
-        /// Only repos of this owner URL
-        #[arg(long, value_name = "URL")]
-        owner: Option<String>,
+        #[command(flatten)]
+        sel: Selectors,
         /// Also delete the clone folder; only clean folders not ahead of upstream
         #[arg(long)]
         delete: bool,
@@ -675,10 +689,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
     if let Some(Cmd::Rename { repo, name }) = &mut cli.cmd {
         cli.cmd = Some(Cmd::Set {
             repos: vec![std::mem::take(repo)],
-            forks: false,
-            archived: false,
-            gone: false,
-            owner: None,
+            sel: Selectors::default(),
             name: Some(std::mem::take(name)),
             nickname: None,
             group: None,
@@ -1094,10 +1105,7 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
         Some(Cmd::Rename { .. }) => unreachable!("rewritten to `set --name` above"),
         Some(Cmd::Set {
             repos,
-            forks,
-            archived,
-            gone,
-            owner,
+            sel,
             name,
             nickname,
             group,
@@ -1122,12 +1130,14 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     "nothing to set: give --name, --nickname, --group, --description, --submodules, --sync, --active-days or --quiet-days"
                 );
             }
-            let keys = select_paths(&ws, &repos, forks, archived, gone, owner.as_deref())?;
+            let keys = select_paths(&ws, &global, &repos, &sel)?;
             if (name.is_some() || nickname.is_some()) && keys.len() != 1 {
                 bail!("--name and --nickname take exactly one repo");
             }
             let mut changes = vec![];
+            let mut rows: Vec<[String; 6]> = vec![];
             for key in &keys {
+                let no = ws.list_no(key);
                 let r = ws.find_repo_mut(key).expect("resolved above");
                 let was = r.name.clone();
                 if let Some(n) = &name {
@@ -1183,12 +1193,34 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     "repos",
                     serde_json::json!({"name": r.name, "nickname": r.nickname, "group": r.group, "description": r.description.short, "submodules": r.submodules, "sync": r.sync, "path": r.path}),
                 );
+                rows.push([
+                    format!("#{no}"),
+                    if r.sync { "yes" } else { "no" }.into(),
+                    r.group.clone().unwrap_or("-".into()),
+                    r.name.clone(),
+                    r.nickname.clone().unwrap_or("-".into()),
+                    r.description.short.clone(),
+                ]);
+            }
+            // the rows as they are now: `#no  sync  group  name  nickname  description`, columns
+            // as wide as their longest value
+            let w: Vec<usize> = (0..5)
+                .map(|i| rows.iter().map(|r| r[i].len()).max().unwrap_or(0))
+                .collect();
+            for r in &rows {
                 say!(
-                    "{:<12} {:<40} {:<20} {}",
-                    r.group.as_deref().unwrap_or("-"),
-                    r.name,
-                    r.nickname.as_deref().unwrap_or("-"),
-                    r.description.short
+                    "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}",
+                    r[0],
+                    r[1],
+                    r[2],
+                    r[3],
+                    r[4],
+                    r[5],
+                    w0 = w[0],
+                    w1 = w[1],
+                    w2 = w[2],
+                    w3 = w[3],
+                    w4 = w[4]
                 );
             }
             if cli.dry {
@@ -1202,21 +1234,19 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
         }
         Some(Cmd::Remove {
             names,
-            forks,
-            archived,
-            gone,
-            owner,
+            sel,
             delete,
             yes,
         }) => {
             let dry_run = cli.dry;
             let mut ws = open(&global)?;
-            let group_url = owner
+            let group_url = sel
+                .owner
                 .as_deref()
                 .map(|u| github::parse_url(u).map(|t| t.https_url()))
                 .transpose()?;
             let in_group = |g: &&config::Group| group_url.as_ref().is_none_or(|u| &g.url == u);
-            let paths = select_paths(&ws, &names, forks, archived, gone, owner.as_deref())?;
+            let paths = select_paths(&ws, &global, &names, &sel)?;
             let selected: Vec<&Repo> = ws.repos().filter(|r| paths.contains(&r.path)).collect();
             let mut plan = sync::remove_plan(&ws, &selected, delete);
             jset("plan", &plan);
@@ -1294,10 +1324,10 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
                     continue;
                 }
                 if let Some(f) = g.filters.as_mut() {
-                    if forks {
+                    if sel.forks {
                         f.include_forks = false;
                     }
-                    if archived {
+                    if sel.archived {
                         f.include_archived = false;
                     }
                 }
@@ -3263,19 +3293,24 @@ fn list_block(ws: &Workspace, global: &Global, rows: &[&Repo]) -> serde_json::Va
 /// and a name outside the owner are errors.
 fn select_paths(
     ws: &Workspace,
+    global: &Global,
     names: &[String],
-    forks: bool,
-    archived: bool,
-    gone: bool,
-    owner: Option<&str>,
+    sel: &Selectors,
 ) -> Result<Vec<String>> {
-    if names.is_empty() && !forks && !archived && !gone {
-        bail!("nothing selected: give repo names, or --forks / --archived / --gone");
+    if names.is_empty() && !sel.any() {
+        bail!(
+            "nothing selected: give repo names, or --forks / --archived / --gone / --state S / --verdict V"
+        );
     }
-    let group_url = owner
+    let group_url = sel
+        .owner
+        .as_deref()
         .map(|u| github::parse_url(u).map(|t| t.https_url()))
         .transpose()?;
     let keys = ws.resolve_repos(names)?;
+    let act = ws.opts(global).activity();
+    // the verdict as `list` shows it: the clone's HEAD date when cloned, else the file's
+    let verdict = |r: &Repo| info::repo_verdict(r, committed_at(ws, r).as_deref(), act);
     let selected: Vec<String> = ws
         .data
         .groups
@@ -3284,15 +3319,20 @@ fn select_paths(
         .flat_map(|g| g.repos.iter())
         .filter(|r| {
             keys.contains(&r.path)
-                || (forks && r.fork)
-                || (archived && r.archived)
-                || (gone && r.state == State::Gone)
+                || (sel.forks && r.fork)
+                || (sel.archived && r.archived)
+                || (sel.gone && r.state == State::Gone)
+                || sel.state.contains(&r.state)
+                || (!sel.verdict.is_empty() && sel.verdict.iter().any(|v| v == verdict(r)))
         })
         .map(|r| r.path.clone())
         .collect();
     for (n, k) in names.iter().zip(&keys) {
         if !selected.contains(k) {
-            bail!("{n:?} is not under owner {}", owner.unwrap_or("?"));
+            bail!(
+                "{n:?} is not under owner {}",
+                sel.owner.as_deref().unwrap_or("?")
+            );
         }
     }
     Ok(selected)

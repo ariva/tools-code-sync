@@ -227,8 +227,8 @@ dashboard with its dry-run setting on. Other commands ignore it.
   that the code leaves the workspace folder and asked to proceed (`-y`
   proceeds; stored as an absolute path). New workspace first:
   `code-sync init --root ../vendor`, then move.
-- `remove`: names/paths, or `--forks` / `--archived` / `--gone` (combinable;
-  `--owner URL` limits to one owner). Drops the entries; the clone folders
+- `remove`: names/paths, or `--forks` / `--archived` / `--gone` / `--state S`
+  / `--verdict V` (combinable; `--owner URL` limits to one owner). Drops the entries; the clone folders
   stay unless `--delete`, which removes only folders that are clean and not
   ahead of upstream. Anything else is skipped whole (entry and folder stay,
   exit code 1). `--forks` / `--archived` also switch the group's
@@ -291,8 +291,13 @@ dashboard with its dry-run setting on. Other commands ignore it.
   puts it back: the same checkbox the picker after `add --mine` / `refresh`
   sets, and the dashboard's `space`. `--active-days N` / `--quiet-days N`
   give this repo its own thresholds for `info`'s activity verdict (default:
-  the settings, 90 / 365). Targets are names, or the selectors `remove` has:
-  `--forks`, `--archived`, `--gone`, limited with `--owner URL`; `set --forks
+  the settings, 90 / 365). Each changed repo prints one row, `#no  sync
+  group  name  nickname  description`, columns as wide as their values.
+  Targets are names, or the selectors `remove` has:
+  `--forks`, `--archived`, `--gone`, `--state S` (stored state: `error`,
+  `diverged`, `behind`, ... repeatable), `--verdict V` (`active`, `quiet`,
+  `stale`, `archived`, `unknown`, as `list` shows it; repeatable), all limited
+  with `--owner URL`; `set --forks
   --sync false` takes every fork out of `sync` and keeps it listed; `--dry`
   prints the rows it would change and writes nothing (`refresh`
   and `sync` keep the flags current, so a repo archived later is caught by
