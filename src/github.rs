@@ -130,6 +130,56 @@ pub struct ApiRepo {
     pub owner: Owner,
 }
 
+/// An owner as `GET /users/{login}` returns it (organizations too), plus its full listing.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct OwnerInfo {
+    pub login: String,
+    /// `User` or `Organization`.
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub html_url: String,
+    #[serde(default)]
+    pub public_repos: u64,
+    #[serde(default)]
+    pub followers: u64,
+    #[serde(default)]
+    pub following: u64,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub company: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub blog: Option<String>,
+    /// A user's `bio`; an organization has `description`.
+    #[serde(default)]
+    pub bio: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// Every repo the owner lists, forks and archived included (`list_owner`).
+    #[serde(skip)]
+    pub repos: Vec<ApiRepo>,
+}
+
+/// The owner and everything it lists: two requests plus one per 100 repos.
+pub fn owner(login: &str, token: Option<&str>) -> Result<OwnerInfo> {
+    let r = get(&format!("{API}/users/{login}"), token)?;
+    if r.status != 200 {
+        return Err(fail(r.status, &format!("owner {login}"), token));
+    }
+    let mut o: OwnerInfo = serde_json::from_str(&r.body)?;
+    let all = Filters {
+        include_archived: true,
+        include_forks: true,
+    };
+    o.repos = list_owner(login, token, all)?.0;
+    Ok(o)
+}
+
 /// One repo as `GET /repos/{owner}/{repo}` returns it: what `info` shows for a GitHub repo.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct RepoInfo {

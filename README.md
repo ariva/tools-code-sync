@@ -338,12 +338,13 @@ dashboard with its dry-run setting on. Other commands ignore it.
   repo prints a header (name, number, workspace, group) and seven numbered
   sections under `----- N. name -----` dividers, every row numbered
   (`4.2  remote commit`). The numbers are the same for every repo: a row with
-  nothing to say prints `-`, it never disappears.
+  nothing to say prints `-`, it never disappears; the one exception is
+  `3.4  error`, shown only when the last sync left an error.
   `1. repo`: no. (the row in the default `list` order, `-` for a URL outside
   the workspace), name, description, nickname, url, ssh_url, path.
   `2. activity`: verdict, thresholds.
   `3. state`: the live `git status` (state; branch, ahead / behind, tree),
-  last sync, error.
+  last sync, and the error when the last sync left one.
   `4. commits`: local commit (HEAD: short hash, date and time, age, subject),
   remote commit (the same for the tip of the branch's upstream as of the last
   fetch, so `--fetch` makes it current; `-` without an upstream), first commit
@@ -355,6 +356,15 @@ dashboard with its dry-run setting on. Other commands ignore it.
   `7. github`: the counts below, or one line saying why there are none
   (`not fetched` with `--local` or another host, the error). A URL outside
   the workspace prints sections 1, 2 and 7.
+  An owner URL (`https://github.com/example-corp`, `example-corp/`) prints
+  the owner instead, three sections: `1. owner` (url, kind user /
+  organization, name, account age, followers, public repos, company,
+  location, blog, description), `2. listing` (repos listed, sources, forks,
+  archived, the activity split `54 active, 2 quiet, 21 stale, 5 archived`
+  with the thresholds, last push) and `3. workspace` (the group following it
+  here: recorded repos and how many sync, states, hidden removed names,
+  filters, when it was listed, repos listed but neither recorded nor
+  removed; or `not in workspace`). `--json` gives `owners` objects.
   The verdict: `active` when the last push is within
   `active_days` (90), `quiet` within `quiet_days` (365), else `stale`;
   `archived` wins. The two numbers come from `[defaults.activity]` in the
@@ -415,6 +425,7 @@ file's value from the last sync). `path`, `url` and
 | `a` / `n` | all on / all off (visible rows) |
 | `/` | filter by name, nickname, group, owner URL, description; `enter` keeps, `esc` clears |
 | `:` | jump to a row by its `no.`: the cursor follows the digits as you type them (a number no visible row has leaves it); `enter` stays there, `esc` returns to the row you were on |
+| `I` | owner popup: the current repo's GitHub user / organization, the same rows as `code-sync info <owner URL>` (account, listing counts and activity split, the group here); GitHub lands on a thread |
 | `enter` / `i` | detail popup: the same header, numbered sections and rows as `code-sync info` (`1. repo` to `7. github`); `up` / `down` scroll. Clone facts are read once when it opens; GitHub is fetched on a thread (`loading...` under `7. github` until it lands, the reason when it fails). `d` cycle on_dirty, `u` cycle auth, `m` toggle submodules, `o` open folder, `e` edit |
 | `e` | edit popup: group, name, nickname, branch, path, url, description. `enter` starts typing (`left`/`right`, `ctrl+left`/`ctrl+right` by word, `home`/`end`, `delete`), `enter` saves, `esc` cancels. Same rules as `set` (empty clears group / nickname / branch / description, name stays); `path` goes through `move` (folder renamed on disk), `url` must be `host/owner/repo` |
 | `s` / `S` | sync selected / sync all; while a sync runs they reopen the progress popup (`esc` only hides it, `p` brings it back) |

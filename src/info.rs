@@ -1,9 +1,9 @@
 //! What `info` (and the dashboard's detail popup) says about one repo beyond the workspace
 //! entry: facts from the clone (`git`), the activity verdict, and time arithmetic.
 
-use crate::config::{self, Activity, Repo};
+use crate::config::{self, Activity, Group, Repo};
 use crate::git;
-use crate::github::RepoInfo;
+use crate::github::{OwnerInfo, RepoInfo};
 use crate::sync;
 use std::path::Path;
 
@@ -71,6 +71,9 @@ pub const SECTIONS: [&str; 7] = [
     "github",
 ];
 
+/// The sections of an owner (`info https://github.com/example-corp`, dashboard `I`).
+pub const OWNER_SECTIONS: [&str; 3] = ["owner", "listing", "workspace"];
+
 /// Rows with their numbers: `2.` for a section, `2.1` for its rows, empty for a note.
 pub fn numbered(rows: Vec<Row>) -> Vec<(String, Row)> {
     let (mut sec, mut item) = (0, 0);
@@ -78,7 +81,11 @@ pub fn numbered(rows: Vec<Row>) -> Vec<(String, Row)> {
         .map(|row| {
             let no = match &row {
                 Row::Section(name) => {
-                    sec = SECTIONS.iter().position(|s| s == name).map_or(0, |i| i + 1);
+                    sec = SECTIONS
+                        .iter()
+                        .position(|s| s == name)
+                        .or_else(|| OWNER_SECTIONS.iter().position(|s| s == name))
+                        .map_or(0, |i| i + 1);
                     item = 0;
                     format!("{sec}.")
                 }
@@ -375,7 +382,6 @@ impl Entry<'_> {
                 "last sync",
                 format!("{}  {}", r.updated_at.as_deref().unwrap_or("-"), r.hash8()),
             ),
-            Item("error", opt(&r.error)),
             Section("commits"),
             Item(
                 "local commit",
@@ -458,6 +464,14 @@ impl Entry<'_> {
             ),
             Section("github"),
         ];
+        // the one row that comes and goes: an error line with nothing to say is noise
+        if let Some(e) = r.error.as_deref().filter(|e| !e.is_empty()) {
+            let at = kv
+                .iter()
+                .position(|row| matches!(row, Section("commits")))
+                .unwrap_or(kv.len());
+            kv.insert(at, Item("error", e.to_string()));
+        }
         match self.github {
             Some(Ok(g)) => kv.extend(github_rows(g).into_iter().map(|(k, v)| Item(k, v))),
             Some(Err(e)) => kv.push(Note(e.clone())),
@@ -466,4 +480,162 @@ impl Entry<'_> {
         }
         kv
     }
+}
+
+/// An owner (GitHub user or organization) as `info` and the dashboard's `I` popup show it:
+/// the account, what it lists (counts and the activity split), and the workspace group that
+/// follows it, when there is one. `github` is `None` while loading or when not asked.
+pub fn owner_rows(
+    url: &str,
+    github: Option<&Result<OwnerInfo, String>>,
+    loading: bool,
+    group: Option<&Group>,
+    act: Activity,
+    workspace: &str,
+) -> Vec<Row> {
+    use Row::{Item, Note, Section};
+    let dash = || "-".to_string();
+    let text = |v: &Option<String>| v.clone().filter(|s| !s.is_empty()).unwrap_or_else(dash);
+    let mut kv = vec![Section("owner"), Item("url", url.to_string())];
+    let o = match github {
+        Some(Ok(o)) => Some(o),
+        Some(Err(e)) => {
+            kv.push(Note(e.clone()));
+            None
+        }
+        None if loading => {
+            kv.push(Note("loading...".into()));
+            None
+        }
+        None => {
+            kv.push(Note("not fetched".into()));
+            None
+        }
+    };
+    if let Some(o) = o {
+        kv.extend([
+            Item("kind", o.kind.to_lowercase()),
+            Item("name", text(&o.name)),
+            Item("created", when(o.created_at.as_deref())),
+            Item(
+                "followers",
+                format!("{} followers, {} following", o.followers, o.following),
+            ),
+            Item("public repos", o.public_repos.to_string()),
+            Item("company", text(&o.company)),
+            Item("location", text(&o.location)),
+            Item("blog", text(&o.blog)),
+            Item(
+                "description",
+                text(&o.bio.clone().or_else(|| o.description.clone())),
+            ),
+            Section("listing"),
+        ]);
+        let forks = o.repos.iter().filter(|a| a.fork).count();
+        let archived = o.repos.iter().filter(|a| a.archived).count();
+        let sources = o.repos.iter().filter(|a| !a.fork && !a.archived).count();
+        let mut split = [0usize; 4]; // active, quiet, stale, unknown; archived counted above
+        for a in &o.repos {
+            match verdict(a.archived, a.pushed_at.as_deref(), act) {
+                "active" => split[0] += 1,
+                "quiet" => split[1] += 1,
+                "stale" => split[2] += 1,
+                "unknown" => split[3] += 1,
+                _ => {}
+            }
+        }
+        let last_push = o.repos.iter().filter_map(|a| a.pushed_at.as_deref()).max();
+        kv.extend([
+            Item("repos", format!("{} listed", o.repos.len())),
+            Item("sources", format!("{sources} (not a fork, not archived)")),
+            Item("forks", forks.to_string()),
+            Item("archived", archived.to_string()),
+            Item(
+                "activity",
+                format!(
+                    "{} active, {} quiet, {} stale, {archived} archived{}  (active <= {} days, quiet <= {} days)",
+                    split[0],
+                    split[1],
+                    split[2],
+                    if split[3] > 0 {
+                        format!(", {} unknown", split[3])
+                    } else {
+                        String::new()
+                    },
+                    act.active_days,
+                    act.quiet_days
+                ),
+            ),
+            Item("last push", when(last_push)),
+        ]);
+    }
+    kv.push(Section("workspace"));
+    match group {
+        None => kv.push(Note(format!("not in workspace {workspace}"))),
+        Some(g) => {
+            let on = g.repos.iter().filter(|r| r.sync).count();
+            let mut states: Vec<(&str, usize)> = vec![];
+            for r in &g.repos {
+                match states.iter_mut().find(|(s, _)| *s == r.state.name()) {
+                    Some(e) => e.1 += 1,
+                    None => states.push((r.state.name(), 1)),
+                }
+            }
+            states.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            let f = g.filters.unwrap_or_default();
+            let onoff = |b: bool| if b { "on" } else { "off" };
+            kv.extend([
+                Item("workspace", workspace.to_string()),
+                Item("group", g.kind.name().into()),
+                Item(
+                    "repos",
+                    format!("{} recorded, {on} with sync on", g.repos.len()),
+                ),
+                Item(
+                    "states",
+                    if states.is_empty() {
+                        dash()
+                    } else {
+                        states
+                            .iter()
+                            .map(|(s, n)| format!("{n} {s}"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                ),
+                Item(
+                    "hidden",
+                    format!(
+                        "{} removed (`refresh --removed` offers them)",
+                        g.removed.len()
+                    ),
+                ),
+                Item(
+                    "filters",
+                    format!(
+                        "forks {}, archived {}",
+                        onoff(f.include_forks),
+                        onoff(f.include_archived)
+                    ),
+                ),
+                Item("listed", when(g.listed_at.as_deref())),
+            ]);
+            if let Some(o) = o {
+                let missing =
+                    o.repos
+                        .iter()
+                        .filter(|a| {
+                            !g.repos.iter().any(|r| {
+                                r.url.eq_ignore_ascii_case(&a.html_url) || r.name == a.name
+                            }) && !g.removed.contains(&a.name)
+                        })
+                        .count();
+                kv.push(Item(
+                    "not recorded",
+                    format!("{missing} listed but neither recorded nor removed"),
+                ));
+            }
+        }
+    }
+    kv
 }

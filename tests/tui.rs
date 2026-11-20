@@ -89,6 +89,27 @@ fn toggle_search_and_save() {
             .stargazers_count,
         7
     );
+    // `I`: the owner popup; offline, so the GitHub facts are a message until they land
+    app.key(Key::Esc);
+    app.key(Key::Char('I'));
+    assert_eq!(app.screen(), Screen::Owner);
+    assert_eq!(app.owner_url, "https://github.com/o");
+    assert!(!app.owner_loading && app.owner.is_none());
+    app.handle(Msg::Owner {
+        url: "https://github.com/x".into(),
+        result: Box::new(Err("late".into())),
+    });
+    assert!(app.owner.is_none(), "another owner's answer is dropped");
+    app.handle(Msg::Owner {
+        url: "https://github.com/o".into(),
+        result: Box::new(Ok(code_sync::github::OwnerInfo {
+            login: "o".into(),
+            ..Default::default()
+        })),
+    });
+    assert!(matches!(&app.owner, Some(Ok(o)) if o.login == "o"));
+    app.key(Key::Esc);
+    app.key(Key::Char('i')); // back in the detail popup for the toggles below
     app.key(Key::Char('m'));
     assert!(
         !app.current_repo().unwrap().submodules,

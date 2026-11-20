@@ -180,8 +180,22 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
         act,
     };
     let inner = clear_block(f, area, &e.header());
-    // `info`'s lines, numbers and all: dividers bold, labels gray
-    let mut lines: Vec<Line> = info::numbered(e.rows())
+    let mut lines = numbered_lines(e.rows());
+    if !r.description.long.is_empty() {
+        lines.push(Line::raw(""));
+        lines.push(Line::raw(r.description.long.clone()));
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .scroll((app.detail_scroll, 0)),
+        inner,
+    );
+}
+
+/// `info`'s lines, numbers and all: dividers bold, labels gray.
+fn numbered_lines(rows: Vec<info::Row>) -> Vec<Line<'static>> {
+    info::numbered(rows)
         .into_iter()
         .flat_map(|(no, row)| match row {
             info::Row::Section(name) => vec![
@@ -201,11 +215,37 @@ pub fn draw_detail(f: &mut Frame, app: &App, area: Rect) {
             info::Row::Note(t) => vec![Line::raw(format!("     {t}"))],
         })
         .skip(1) // no blank line above the first divider
-        .collect();
-    if !r.description.long.is_empty() {
-        lines.push(Line::raw(""));
-        lines.push(Line::raw(r.description.long.clone()));
-    }
+        .collect()
+}
+
+/// `I`: the current repo's owner, the same rows as `info <owner URL>`.
+pub fn draw_owner(f: &mut Frame, app: &App, area: Rect) {
+    let ws = app.ws.lock().unwrap();
+    let group = ws
+        .data
+        .groups
+        .iter()
+        .find(|g| g.url.eq_ignore_ascii_case(&app.owner_url));
+    let ws_name = config::registry_name(&ws.file);
+    let title = format!(
+        "{}  {}",
+        app.owner_url,
+        if group.is_some() {
+            format!("workspace {ws_name}")
+        } else {
+            format!("not in workspace {ws_name}")
+        }
+    );
+    let lines = numbered_lines(info::owner_rows(
+        &app.owner_url,
+        app.owner.as_ref(),
+        app.owner_loading,
+        group,
+        ws.opts(&app.global).activity(),
+        &ws_name,
+    ));
+    drop(ws);
+    let inner = clear_block(f, area, &title);
     f.render_widget(
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })

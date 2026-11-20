@@ -45,6 +45,7 @@ code-sync -l --all story        # only rows whose workspace (name, id) or repo (
 code-sync info alpha            # one repo in depth: entry, verdict, live state, local and remote commit, commits / authors / age, branches, submodules, GitHub counts, active | quiet | stale; numbered sections (`4.2  remote commit`)
 code-sync info 3 lab            # by number (row in `list`) or group; --local skips GitHub, --fetch runs git fetch first
 code-sync info https://github.com/example-corp/alpha   # a URL outside the workspace: GitHub facts only
+code-sync info https://github.com/example-corp         # an owner: account age, followers, repos / forks / archived, activity split, the group here
 code-sync status                # per repo now: branch, state (up-to-date | ahead | behind | diverged), tree (clean | dirty), commits +/- (ahead/behind upstream), files (+staged ~unstaged ?untracked); --fetch first, --uncommitted, --behind, --full adds the description
 code-sync push                  # repos ahead of upstream (state `ahead`), plain push; per repo: `push NAME +N`, its commits, `Push [NAME] (N commits)?` (-y: all)
 code-sync refresh               # re-list owners: new repos go into a picker (name, kind fork | archived, last push, description; esc cancels, nothing written), gone ones get state gone

@@ -135,7 +135,10 @@ fn rows_carry_the_same_numbers_for_every_repo() {
     has(&text, "  1.1  no.             1");
     has(&text, "  1.2  name            a");
     has(&text, "  1.3  description     -");
-    has(&text, "  3.4  error           -");
+    assert!(
+        !text.iter().any(|x| x.contains("  error ")),
+        "no error row without an error\n{text:#?}"
+    );
     has(&text, "  4.2  remote commit   -");
     has(&text, "  6.3  on_dirty        (not decided)");
     has(&text, "       not fetched");
@@ -162,4 +165,83 @@ fn rows_carry_the_same_numbers_for_every_repo() {
     );
     has(&text, "  7.1  stars           7");
     assert!(!text.iter().any(|l| l.contains("state")), "{text:#?}");
+}
+
+#[test]
+fn owner_rows_count_the_listing_and_the_group() {
+    use code_sync::config::{Group, Kind};
+    use code_sync::github::{OwnerInfo, parse_repos};
+    let json = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/repos.json"
+    ))
+    .unwrap();
+    let o = Ok(OwnerInfo {
+        login: "ariva".into(),
+        kind: "Organization".into(),
+        followers: 3,
+        created_at: Some("2015-03-02T00:00:00Z".into()),
+        repos: parse_repos(&json).unwrap(),
+        ..Default::default()
+    });
+    let url = "https://github.com/ariva";
+    let text = info::text(info::owner_rows(
+        url,
+        Some(&o),
+        false,
+        None,
+        Activity::default(),
+        "ws",
+    ));
+    let has = |l: &str| assert!(text.iter().any(|x| x.contains(l)), "{l}\n{text:#?}");
+    has("----- 1. owner ");
+    has("  1.1  url             https://github.com/ariva");
+    has("  1.2  kind            organization");
+    has("  1.4  created         2015-03-02 (");
+    has("  1.5  followers       3 followers, 0 following");
+    has("----- 2. listing ");
+    has("  2.1  repos           4 listed");
+    has("  2.2  sources         2 (not a fork, not archived)");
+    has("  2.3  forks           1");
+    has("  2.4  archived        1");
+    has("  2.5  activity        ");
+    has("----- 3. workspace ");
+    has("       not in workspace ws");
+    // with the group: recorded / sync / hidden counts and what the listing has that it does not
+    let mut g = Group {
+        url: url.into(),
+        kind: Kind::GithubOrg,
+        listed_at: None,
+        filters: None,
+        removed: vec!["old".into()],
+        repos: vec![Repo::new(
+            "tools-procs",
+            "https://github.com/ariva/tools-procs",
+            "ariva/tools-procs",
+        )],
+    };
+    g.repos[0].sync = false;
+    let text = info::text(info::owner_rows(
+        url,
+        Some(&o),
+        false,
+        Some(&g),
+        Activity::default(),
+        "ws",
+    ));
+    let has = |l: &str| assert!(text.iter().any(|x| x.contains(l)), "{l}\n{text:#?}");
+    has("  3.2  group           github-org");
+    has("  3.3  repos           1 recorded, 0 with sync on");
+    has("  3.5  hidden          1 removed");
+    has("  3.8  not recorded    2 listed but neither recorded nor removed");
+    // loading: the owner section says so, the workspace section still prints
+    let text = info::text(info::owner_rows(
+        url,
+        None,
+        true,
+        None,
+        Activity::default(),
+        "ws",
+    ));
+    assert!(text.iter().any(|x| x.contains("loading...")), "{text:#?}");
 }

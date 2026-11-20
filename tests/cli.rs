@@ -1289,7 +1289,6 @@ fn info_by_name_number_group_and_url() {
         "  3.1  state ",
         "  3.2  branch ",
         "  3.3  last sync ",
-        "  3.4  error           -",
         "----- 4. commits -",
         "  4.1  local commit ",
         "  4.2  remote commit ",

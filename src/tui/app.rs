@@ -19,6 +19,8 @@ use crate::sync::{self, SyncEvent};
 pub enum Screen {
     Dashboard,
     Detail,
+    /// `I`: the current repo's GitHub owner (user / org) and the group following it.
+    Owner,
     DirtyPrompt,
     Progress,
     History,
@@ -47,6 +49,11 @@ pub enum Msg {
     Github {
         path: String,
         result: Box<Result<crate::github::RepoInfo, String>>,
+    },
+    /// The owner popup's GitHub facts (`I`), keyed by the owner URL.
+    Owner {
+        url: String,
+        result: Box<Result<crate::github::OwnerInfo, String>>,
     },
 }
 
@@ -175,7 +182,7 @@ pub const COLUMNS: [&str; 16] = config::COLUMNS;
 /// `?` popup text. Keep it in step with the README's dashboard table.
 pub const HELP: &str = "\
 dashboard
-  up/down      move (pgup/pgdn page,      enter   detail popup (also i)
+  up/down      move (pgup/pgdn page,      enter   detail popup (also i); I owner popup
                home/end first/last; same in every list and popup)
   space        toggle sync (saved)        e       edit popup
   a / n        all on / all off (rows)    /       filter by name, nickname, group, url, text
@@ -189,6 +196,7 @@ dashboard
 
 detail (enter / i)
   up/down  scroll
+owner (I)   the repo's GitHub user / org: account, repos, forks, archived, activity, the group here
   d  cycle on_dirty     u  cycle auth     m  toggle submodules     o  open folder     e  edit     esc  back
 
 edit (e)
@@ -272,6 +280,10 @@ pub struct App {
     /// or when the repo is not on GitHub.
     pub github: Option<(String, Result<crate::github::RepoInfo, String>)>,
     pub github_loading: bool,
+    /// The owner popup (`I`): the owner URL it shows, its GitHub facts once they land.
+    pub owner_url: String,
+    pub owner: Option<Result<crate::github::OwnerInfo, String>>,
+    pub owner_loading: bool,
     /// No GitHub requests from the popup (tests; `CODE_SYNC_OFFLINE=1`).
     pub offline: bool,
     pub quit: bool,
@@ -311,6 +323,9 @@ impl App {
             facts: None,
             github: None,
             github_loading: false,
+            owner_url: String::new(),
+            owner: None,
+            owner_loading: false,
             offline: crate::github::offline(),
             quit: false,
             tx,
@@ -610,6 +625,39 @@ impl App {
         self.push(Screen::Detail);
     }
 
+    /// `I`: the current repo's owner. The workspace side shows at once, GitHub on a thread.
+    fn open_owner(&mut self) {
+        let Some(r) = self.current_repo() else { return };
+        let Ok(t) = crate::github::parse_url(&r.url) else {
+            self.status_msg = "not a GitHub repo".into();
+            return;
+        };
+        let t = crate::github::Target {
+            host: t.host,
+            owner: t.owner,
+            repo: None,
+        };
+        self.owner_url = t.https_url();
+        self.owner = None;
+        self.owner_loading = false;
+        self.detail_scroll = 0;
+        if !self.offline && t.github_api() {
+            self.owner_loading = true;
+            let tx = self.tx.clone();
+            let url = self.owner_url.clone();
+            std::thread::spawn(move || {
+                let token = crate::github::token();
+                let result =
+                    crate::github::owner(&t.owner, token.as_deref()).map_err(|e| e.to_string());
+                let _ = tx.send(Msg::Owner {
+                    url,
+                    result: Box::new(result),
+                });
+            });
+        }
+        self.push(Screen::Owner);
+    }
+
     fn edit_repo(&mut self, f: impl FnOnce(&mut Repo)) {
         let Some(p) = self.current_path().cloned() else {
             return;
@@ -865,6 +913,12 @@ impl App {
                     self.github = Some((path, *result));
                 }
             }
+            Msg::Owner { url, result } => {
+                if self.owner_url == url {
+                    self.owner_loading = false;
+                    self.owner = Some(*result);
+                }
+            }
             Msg::Listed(r) => {
                 self.listing = false;
                 match r {
@@ -1014,6 +1068,13 @@ impl App {
         }
         match self.screen() {
             Screen::Dashboard => self.key_dashboard(k),
+            Screen::Owner => match k {
+                Key::Esc | Key::Enter => self.pop(),
+                k if k.moves() => {
+                    self.detail_scroll = step(self.detail_scroll as usize, 61, k) as u16
+                }
+                _ => {}
+            },
             Screen::Detail => match k {
                 Key::Esc | Key::Enter => self.pop(),
                 // ponytail: capped at the rows `info` has (about 50), not the wrapped height;
@@ -1119,6 +1180,7 @@ impl App {
             Key::Char('/') => self.searching = true,
             Key::Char(':') => self.jump = Some((String::new(), self.cursor)),
             Key::Enter | Key::Char('i') => self.open_detail(),
+            Key::Char('I') => self.open_owner(),
             Key::Char('s') => self.start_sync(false, None),
             Key::Char('S') => self.start_sync(true, None),
             Key::Char('f') => self.start_sync(false, Some(SyncMode::Fetch)),
@@ -1349,6 +1411,7 @@ impl App {
             Screen::Detail => {
                 "up/down scroll  d on_dirty  u auth  m submodules  o open folder  e edit  esc back"
             }
+            Screen::Owner => "up/down scroll  esc back",
             Screen::Edit if self.edit_buf.is_some() => {
                 "type  left/right  ctrl+left/right word  home/end  enter save  esc cancel"
             }

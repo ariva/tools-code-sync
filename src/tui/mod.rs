@@ -75,6 +75,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     match app.screen() {
         Screen::Dashboard => {}
         Screen::Detail => dashboard::draw_detail(f, app, popup(body, 80, 90)),
+        Screen::Owner => dashboard::draw_owner(f, app, popup(body, 80, 90)),
         Screen::DirtyPrompt => dashboard::draw_dirty(f, app, popup(body, 70, 30)),
         Screen::Progress => progress::draw(f, app, popup(body, 90, 80)),
         Screen::History => workspaces::draw_history(f, app, popup(body, 80, 60)),

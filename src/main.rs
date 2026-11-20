@@ -436,7 +436,7 @@ enum Cmd {
     /// One repo in depth: entry, verdict, live git state, local and remote commit, commits / authors / age, branches, submodules, GitHub counts, activity verdict
     #[command(short_flag = 'i')]
     Info {
-        /// Repo by name, nickname, path, group, number (row in `list`), or a URL / owner/repo (GitHub only when not in the workspace)
+        /// Repo by name, nickname, path, group, number (row in `list`), a URL / owner/repo (GitHub only when not in the workspace), or an owner URL (user / org: account, repos, forks, archived, activity)
         #[arg(required = true)]
         targets: Vec<String>,
         /// Run git fetch first, so behind / ahead are current
@@ -2625,10 +2625,15 @@ fn run_sync(
 #[allow(clippy::too_many_arguments)]
 /// What a word on `info` means: repos of the workspace (by path) and, for a URL that is not
 /// in the file, the GitHub repo itself.
-fn info_targets(ws: &Workspace, words: &[String]) -> Result<(Vec<String>, Vec<github::Target>)> {
+/// Repo paths in the workspace, GitHub repos outside it, and GitHub owners (a URL without a
+/// repo: `https://github.com/example-corp`, `example-corp/`).
+type InfoTargets = (Vec<String>, Vec<github::Target>, Vec<github::Target>);
+
+fn info_targets(ws: &Workspace, words: &[String]) -> Result<InfoTargets> {
     let rows = list_rows(ws, &[], Order::Group, false, &[]);
     let mut paths = vec![];
     let mut remote = vec![];
+    let mut owners = vec![];
     for w in words {
         if let Ok(n) = w.parse::<usize>() {
             match n.checked_sub(1).and_then(|i| rows.get(i)) {
@@ -2648,7 +2653,11 @@ fn info_targets(ws: &Workspace, words: &[String]) -> Result<(Vec<String>, Vec<gi
         }
         let t = github::parse_url(w).with_context(|| format!("unknown repo or group {w:?}"))?;
         if t.repo.is_none() {
-            bail!("{w}: an owner, not a repo; `info` takes one repo (`add` takes owners)");
+            if !t.github_api() {
+                bail!("{w}: only GitHub owners can be looked up");
+            }
+            owners.push(t);
+            continue;
         }
         let url = t.https_url();
         match ws.repos().find(|r| r.url.eq_ignore_ascii_case(&url)) {
@@ -2658,7 +2667,7 @@ fn info_targets(ws: &Workspace, words: &[String]) -> Result<(Vec<String>, Vec<gi
         }
     }
     paths.dedup();
-    Ok((paths, remote))
+    Ok((paths, remote, owners))
 }
 
 fn say_rows(rows: Vec<info::Row>) {
@@ -2670,7 +2679,7 @@ fn say_rows(rows: Vec<info::Row>) {
 /// `info`: one block per repo. Workspace repos get their entry, live `git status`, clone
 /// facts and (unless `--local`) GitHub counts; a URL outside the workspace gets GitHub only.
 fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: bool) -> Result<()> {
-    let (paths, remote) = info_targets(ws, words)?;
+    let (paths, remote, owners) = info_targets(ws, words)?;
     let opts = ws.opts(global);
     let rows = list_rows(ws, &[], Order::Group, false, &[]);
     let token = (!local).then(github::token).flatten();
@@ -2805,6 +2814,70 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             act,
         };
         say_rows(info::only(e.rows(), &["repo", "activity", "github"]));
+    }
+    for t in &owners {
+        if local {
+            bail!(
+                "{}: an owner has nothing local; drop --local",
+                t.https_url()
+            );
+        }
+        if github::offline() {
+            bail!("{}: offline (CODE_SYNC_OFFLINE is set)", t.https_url());
+        }
+        let url = t.https_url();
+        let act = opts.activity();
+        let ws_name = config::registry_name(&ws.file);
+        let group = ws
+            .data
+            .groups
+            .iter()
+            .find(|g| g.url.eq_ignore_ascii_case(&url));
+        let o = github::owner(&t.owner, token.as_deref())?;
+        if json_mode() {
+            let forks = o.repos.iter().filter(|a| a.fork).count();
+            let archived = o.repos.iter().filter(|a| a.archived).count();
+            jpush(
+                "owners",
+                serde_json::json!({
+                    "url": url, "login": o.login, "kind": o.kind.to_lowercase(), "name": o.name,
+                    "created_at": o.created_at, "followers": o.followers, "following": o.following,
+                    "public_repos": o.public_repos, "company": o.company, "location": o.location, "blog": o.blog,
+                    "listed": o.repos.len(), "forks": forks, "archived": archived,
+                    "sources": o.repos.iter().filter(|a| !a.fork && !a.archived).count(),
+                    "last_push": o.repos.iter().filter_map(|a| a.pushed_at.as_deref()).max(),
+                    "activity_days": act,
+                    "workspace": group.map(|g| serde_json::json!({
+                        "name": ws_name, "kind": g.kind.name(),
+                        "recorded": g.repos.len(), "sync_on": g.repos.iter().filter(|r| r.sync).count(),
+                        "hidden": g.removed.len(), "listed_at": g.listed_at,
+                    })),
+                }),
+            );
+            continue;
+        }
+        if !first {
+            say!();
+        }
+        first = false;
+        say!(
+            "{}  {}  {}",
+            o.login,
+            o.kind.to_lowercase(),
+            match group {
+                Some(_) => format!("workspace {ws_name}"),
+                None => format!("not in workspace {ws_name}"),
+            }
+        );
+        let o = Ok(o);
+        say_rows(info::owner_rows(
+            &url,
+            Some(&o),
+            false,
+            group,
+            act,
+            &ws_name,
+        ));
     }
     Ok(())
 }

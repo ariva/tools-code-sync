@@ -326,6 +326,16 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// The file's spelling: `github-org`, `github-user`, `github-mine`, `single`, `dir`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::GithubUser => "github-user",
+            Kind::GithubOrg => "github-org",
+            Kind::GithubMine => "github-mine",
+            Kind::Single => "single",
+            Kind::Dir => "dir",
+        }
+    }
     pub fn is_listed(self) -> bool {
         matches!(self, Kind::GithubUser | Kind::GithubOrg | Kind::GithubMine)
     }
