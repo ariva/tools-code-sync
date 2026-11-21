@@ -1538,8 +1538,26 @@ fn real_main(mut cli: Cli) -> Result<std::process::ExitCode> {
             fetch,
             local,
         }) => {
-            let ws = open(&global)?;
-            info(&ws, &global, &targets, fetch, local)?;
+            // URLs only (`info https://github.com/example-corp/alpha`): GitHub is the subject.
+            // Without `-w` and outside every tree, the workspace that has the URL (if any) is
+            // the context; none has it: no workspace, the settings' defaults, no picker
+            let urls_only = targets.iter().all(|t| github::parse_url(t).is_ok());
+            let explicit = config::resolve_explicit(
+                &global,
+                cli.config.as_deref(),
+                cli.workspace.as_deref(),
+                &cwd,
+            )?;
+            let ws = match explicit {
+                None if urls_only => workspace_holding(&global, &targets)
+                    .map(|f| {
+                        *WS_FILE.lock().unwrap() = Some(f.clone());
+                        Workspace::load(&f)
+                    })
+                    .transpose()?,
+                _ => Some(open(&global)?),
+            };
+            info(ws.as_ref(), &global, &targets, fetch, local)?;
             Ok(ok)
         }
         Some(Cmd::Status {
@@ -2079,6 +2097,31 @@ fn choose_workspace(global: &Global, silent: bool) -> Result<PathBuf> {
         "Which workspace? (not inside one; enter picks, esc cancels)",
         default.as_deref(),
     )
+}
+
+/// The first registered workspace whose file has one of `urls`: a repo with that URL, or a
+/// group listing that owner. `info <URL>` outside every tree uses it as context.
+fn workspace_holding(global: &Global, urls: &[String]) -> Option<PathBuf> {
+    let targets: Vec<github::Target> = urls
+        .iter()
+        .filter_map(|u| github::parse_url(u).ok())
+        .collect();
+    registered_files(global).into_iter().find(|f| {
+        let Ok(ws) = Workspace::load(f) else {
+            return false;
+        };
+        targets.iter().any(|t| {
+            let url = t.https_url();
+            match &t.repo {
+                Some(_) => ws.repos().any(|r| r.url.eq_ignore_ascii_case(&url)),
+                None => ws
+                    .data
+                    .groups
+                    .iter()
+                    .any(|g| g.url.eq_ignore_ascii_case(&url)),
+            }
+        })
+    })
 }
 
 /// Registered workspace files that exist, registry order.
@@ -2629,27 +2672,31 @@ fn run_sync(
 /// repo: `https://github.com/example-corp`, `example-corp/`).
 type InfoTargets = (Vec<String>, Vec<github::Target>, Vec<github::Target>);
 
-fn info_targets(ws: &Workspace, words: &[String]) -> Result<InfoTargets> {
-    let rows = list_rows(ws, &[], Order::Group, false, &[]);
+fn info_targets(ws: Option<&Workspace>, words: &[String]) -> Result<InfoTargets> {
+    let rows = ws
+        .map(|ws| list_rows(ws, &[], Order::Group, false, &[]))
+        .unwrap_or_default();
     let mut paths = vec![];
     let mut remote = vec![];
     let mut owners = vec![];
     for w in words {
-        if let Ok(n) = w.parse::<usize>() {
-            match n.checked_sub(1).and_then(|i| rows.get(i)) {
-                Some(r) => paths.push(r.path.clone()),
-                None => bail!("no repo number {n}: `list` has {} rows", rows.len()),
+        if let Some(ws) = ws {
+            if let Ok(n) = w.parse::<usize>() {
+                match n.checked_sub(1).and_then(|i| rows.get(i)) {
+                    Some(r) => paths.push(r.path.clone()),
+                    None => bail!("no repo number {n}: `list` has {} rows", rows.len()),
+                }
+                continue;
             }
-            continue;
-        }
-        if let Ok(keys) = ws.resolve_repos(std::slice::from_ref(w)) {
-            paths.extend(keys);
-            continue;
-        }
-        // the URL as the file has it (a local path remote too), then anything `parse_url` reads
-        if let Some(r) = ws.repos().find(|r| r.url.eq_ignore_ascii_case(w)) {
-            paths.push(r.path.clone());
-            continue;
+            if let Ok(keys) = ws.resolve_repos(std::slice::from_ref(w)) {
+                paths.extend(keys);
+                continue;
+            }
+            // the URL as the file has it (a local path remote too), then anything `parse_url` reads
+            if let Some(r) = ws.repos().find(|r| r.url.eq_ignore_ascii_case(w)) {
+                paths.push(r.path.clone());
+                continue;
+            }
         }
         let t = github::parse_url(w).with_context(|| format!("unknown repo or group {w:?}"))?;
         if t.repo.is_none() {
@@ -2660,7 +2707,7 @@ fn info_targets(ws: &Workspace, words: &[String]) -> Result<InfoTargets> {
             continue;
         }
         let url = t.https_url();
-        match ws.repos().find(|r| r.url.eq_ignore_ascii_case(&url)) {
+        match ws.and_then(|ws| ws.repos().find(|r| r.url.eq_ignore_ascii_case(&url))) {
             Some(r) => paths.push(r.path.clone()),
             None if t.is_github() => remote.push(t),
             None => bail!("{w}: not in the workspace, and only GitHub repos can be looked up"),
@@ -2678,10 +2725,22 @@ fn say_rows(rows: Vec<info::Row>) {
 
 /// `info`: one block per repo. Workspace repos get their entry, live `git status`, clone
 /// facts and (unless `--local`) GitHub counts; a URL outside the workspace gets GitHub only.
-fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: bool) -> Result<()> {
+/// No workspace (URLs only, none has them): the settings' defaults, `no workspace` in the header.
+fn info(
+    ws: Option<&Workspace>,
+    global: &Global,
+    words: &[String],
+    fetch: bool,
+    local: bool,
+) -> Result<()> {
     let (paths, remote, owners) = info_targets(ws, words)?;
-    let opts = ws.opts(global);
-    let rows = list_rows(ws, &[], Order::Group, false, &[]);
+    let opts = ws
+        .map(|ws| ws.opts(global))
+        .unwrap_or_else(|| global.defaults.clone().over(&config::Opts::builtin()));
+    let rows = ws
+        .map(|ws| list_rows(ws, &[], Order::Group, false, &[]))
+        .unwrap_or_default();
+    let ws_name = ws.map(|ws| config::registry_name(&ws.file));
     let token = (!local).then(github::token).flatten();
     let gh = |url: &str, days: u32| -> Option<Result<github::RepoInfo>> {
         if local {
@@ -2699,6 +2758,7 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
     };
     let mut first = true;
     for p in &paths {
+        let ws = ws.expect("a path comes from a workspace");
         let r = ws.repos().find(|r| &r.path == p).expect("resolved above");
         let no = rows
             .iter()
@@ -2795,9 +2855,12 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
         r.pushed_at = g.pushed_at.clone();
         (r.archived, r.fork) = (g.archived, g.fork);
         say!(
-            "{}  not in workspace {}{}",
+            "{}  {}{}",
             g.name,
-            config::registry_name(&ws.file),
+            match &ws_name {
+                Some(n) => format!("not in workspace {n}"),
+                None => "no workspace".into(),
+            },
             if g.fork { "  (fork)" } else { "" }
         );
         let g = Ok(g);
@@ -2827,12 +2890,12 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
         }
         let url = t.https_url();
         let act = opts.activity();
-        let ws_name = config::registry_name(&ws.file);
-        let group = ws
-            .data
-            .groups
-            .iter()
-            .find(|g| g.url.eq_ignore_ascii_case(&url));
+        let group = ws.and_then(|ws| {
+            ws.data
+                .groups
+                .iter()
+                .find(|g| g.url.eq_ignore_ascii_case(&url))
+        });
         let o = github::owner(&t.owner, token.as_deref())?;
         if json_mode() {
             let forks = o.repos.iter().filter(|a| a.fork).count();
@@ -2864,9 +2927,10 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             "{}  {}  {}",
             o.login,
             o.kind.to_lowercase(),
-            match group {
-                Some(_) => format!("workspace {ws_name}"),
-                None => format!("not in workspace {ws_name}"),
+            match (group, &ws_name) {
+                (Some(_), Some(n)) => format!("workspace {n}"),
+                (None, Some(n)) => format!("not in workspace {n}"),
+                _ => "no workspace".into(),
             }
         );
         let o = Ok(o);
@@ -2876,7 +2940,7 @@ fn info(ws: &Workspace, global: &Global, words: &[String], fetch: bool, local: b
             false,
             group,
             act,
-            &ws_name,
+            ws_name.as_deref().unwrap_or_default(),
         ));
     }
     Ok(())

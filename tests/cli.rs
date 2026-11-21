@@ -1383,6 +1383,27 @@ fn info_by_name_number_group_and_url() {
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
+    // a URL from outside every tree: the workspace that has it is the context, no picker
+    let gh = "https://github.com/example-corp/one";
+    let file = home.join(".config/code-sync/workspaces/ws.toml");
+    std::fs::write(
+        &file,
+        std::fs::read_to_string(&file).unwrap().replace(&url, gh),
+    )
+    .unwrap();
+    let out = csync(&home, _tmp.path(), &["info", gh, "--local"]);
+    assert!(out.starts_with("one  #1  workspace ws"), "{out}");
+    // none has it: no workspace at all, the settings' thresholds (offline stops before GitHub)
+    let o = run(
+        &home,
+        _tmp.path(),
+        &["info", "https://github.com/example-corp"],
+    );
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("offline") && !err.contains("workspace"),
+        "{err}"
+    );
 }
 
 #[test]

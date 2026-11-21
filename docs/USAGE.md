@@ -82,7 +82,9 @@ $ code-sync -w -a vendor                # make vendor the default (= workspace a
 
 Outside every workspace folder without `-w`: a terminal shows the picker with
 the default preselected; one registered workspace is used as is; `--json`,
-`-Q` or a pipe take the default, so scripts never wait.
+`-Q` or a pipe take the default, so scripts never wait. `code-sync info <URL>`
+with URLs only never asks: the registered workspace that has the URL is the
+context, else none at all (`no workspace`, the settings' thresholds).
 
 ## Names, nicknames, groups, descriptions
 

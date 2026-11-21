@@ -62,7 +62,7 @@ tree every command finds it. Outside every workspace tree a terminal gets a
 picker over the registered workspaces (the default preselected, `enter` picks,
 `esc` cancels); with one registered workspace that one is used, and `--json`,
 `-Q` or a pipe take the default (the only one when there is one) without
-asking; `-w NAME` skips all that. Prefer the file next to the code? `code-sync init --local`
+asking; `info` given only URLs never asks (the workspace that has the URL, else none); `-w NAME` skips all that. Prefer the file next to the code? `code-sync init --local`
 puts `code-sync.toml` in the folder instead; commands run inside that tree
 find it by walking up.
 

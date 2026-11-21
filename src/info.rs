@@ -571,6 +571,7 @@ pub fn owner_rows(
     }
     kv.push(Section("workspace"));
     match group {
+        None if workspace.is_empty() => kv.push(Note("no workspace".into())),
         None => kv.push(Note(format!("not in workspace {workspace}"))),
         Some(g) => {
             let on = g.repos.iter().filter(|r| r.sync).count();
