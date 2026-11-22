@@ -1,4 +1,5 @@
 # code-sync
+[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Quick start](#quick-start) · [Commands](#commands) · [Dashboard](#dashboard) · [Configuration](#configuration) · [Tokens](#tokens) · [Development](#development)
 
 Keep a set of git repositories cloned and up to date.
 
@@ -18,6 +19,14 @@ its upstream.
 `csync` is the same program under a shorter name.
 
 Worked examples in `docs/USAGE.md`, common questions in `docs/FAQ.md`.
+
+## Buy me Pizza/Coffee/Tea
+* Like what I do? code-sync is free and stays free. If it saved you time or allowed you to be more productive, you can support the next release: **[Buy me a coffee ☕](https://buymeacoffee.com/ariva)** — or scan the code.
+
+<p align="center"><a href="https://buymeacoffee.com/ariva"><img src="docs/assets/bmc_qr.png" alt="Buy me a coffee — QR code" width="140"></a></p>
+
+## Support
+* Have a question, found a bug, or want to suggest a feature? Send me a message: **arunas.work.hg [ AT ] [g] [m] [a] [i] [l] [.] [c] [o] [m]**.
 
 ## Install
 
