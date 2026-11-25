@@ -13,7 +13,16 @@ fn run(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 fn main() {
-    let hash = match run("git", &["rev-parse", "--short", "HEAD"]).filter(|h| !h.is_empty()) {
+    // A build without .git (the Docker images) can be told the hash.
+    println!("cargo:rerun-if-env-changed=CODE_SYNC_GIT_HASH");
+    let given = std::env::var("CODE_SYNC_GIT_HASH")
+        .ok()
+        .filter(|h| !h.is_empty() && h != "unknown");
+    let hash = match given
+        .or_else(|| run("git", &["rev-parse", "--short", "HEAD"]).filter(|h| !h.is_empty()))
+    {
+        // told from outside, or no git here to ask about local changes
+        Some(h) if run("git", &["rev-parse", "--git-dir"]).is_none() => h,
         Some(h) if run("git", &["status", "--porcelain"]).is_some_and(|s| !s.is_empty()) => {
             format!("{h}-dirty")
         }

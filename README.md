@@ -1,5 +1,5 @@
 # code-sync
-[Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Quick start](#quick-start) · [Commands](#commands) · [Dashboard](#dashboard) · [Configuration](#configuration) · [Tokens](#tokens) · [Development](#development)
+[Features](docs/FEATURES.md) · [Install](#install) · [Support](#buy-me-pizzacoffeetea) · [Quick start](#quick-start) · [Commands](#commands) · [Dashboard](#dashboard) · [Configuration](#configuration) · [Tokens](#tokens) · [Development](#development)
 
 Keep a set of git repositories cloned and up to date.
 
@@ -18,7 +18,10 @@ its upstream.
 
 `csync` is the same program under a shorter name.
 
-Worked examples in `docs/USAGE.md`, common questions in `docs/FAQ.md`.
+![code-sync in a made-up workspace: init and add of six repos, status, a dry run and a sync that asks about a dirty repo, the dashboard with filter and detail popup, a sync from the dashboard with its changelog and history, push](docs/assets/demo.gif)
+
+**Every feature with a picture: [docs/FEATURES.md](docs/FEATURES.md).** Worked
+examples in `docs/USAGE.md`, common questions in `docs/FAQ.md`.
 
 ## Buy me Pizza/Coffee/Tea
 * Like what I do? code-sync is free and stays free. If it saved you time or allowed you to be more productive, you can support the next release: **[Buy me a coffee ☕](https://buymeacoffee.com/ariva)** — or scan the code.
@@ -623,10 +626,11 @@ requests/hour); `add --mine` refuses and prints this order.
 ## Development
 
 ```bash
-just check      # fmt --check, clippy -D warnings, cargo test (48 tests, no network)
+just check      # fmt --check, clippy -D warnings, cargo test (54 tests, no network)
 just smoke      # end to end against a throwaway bare remote and an isolated HOME
 just test-completions   # bash, zsh and fish completion in Docker (docker/completions/cases.txt)
 just snapshot   # prints the dashboard, settings and detail popups as text
+just demo       # records docs/assets/features/*.png and docs/assets/demo.gif in Docker (docker/demo/); just features [scene...] retakes pictures only
 just --list     # build, release, install (cargo install + code-sync update), release-static (musl), release-aarch64 (cross)
 ```
 
@@ -638,4 +642,4 @@ every machine; rustup installs it on first use. Bump the pin with the next
 stable once `just check` passes on it.
 
 See `docs/ARCHITECTURE.md`. Worked examples: `docs/USAGE.md`; common
-questions: `docs/FAQ.md`.
+questions: `docs/FAQ.md`; every feature with its picture: `docs/FEATURES.md`.

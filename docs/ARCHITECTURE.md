@@ -266,6 +266,18 @@ commands' flag forms to the dispatch `case`, so `-l <TAB>` completes as
 the flag forms. `ponytail:` a bare `-w` directly followed by `-d` is not
 dispatched in bash (the loop has no lookahead); type `workspace default`.
 
+`docker/demo/` records the documentation's pictures and film with VHS
+(`just demo`, `just features`): scenes typed into a made-up world that
+`make-lab` builds in the container (three workspaces, local bare
+repositories behind GitHub URLs through git's `url.insteadOf`, no network);
+`docker/README.md` has the mechanics. One set of scenes gives both the
+stills of `docs/FEATURES.md` and `docs/assets/demo.gif`, so they cannot show
+different programs. `docs/FEATURES.md` is written by hand; `tests/features.rs`
+keeps its pictures, the scenes' `Screenshot` lines and the files under
+`docs/assets/features/` the same set, and its README links pointing at real
+headings. `build.rs` takes the commit hash from `CODE_SYNC_GIT_HASH` when
+it is set, for builds without `.git` (the image).
+
 ## Relation to git-same
 
 Shape borrowed from [git-same](https://github.com/zaai-com/git-same) (MIT):

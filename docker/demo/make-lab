@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Builds the made-up world the recordings show, in $HOME. Nothing in it
+# comes from a real project and nothing asks the network: git is told to
+# read https://github.com/ from ~/.remotes (url.insteadOf), so the URLs on
+# screen and in the workspace files are GitHub's while every clone, fetch
+# and push is local, and CODE_SYNC_OFFLINE keeps code-sync from GitHub's API.
+#
+# Three workspaces, each a little world of its own:
+#
+#   planet-express   ~/planet-express, the one the scenes work in: six of
+#                    the Professor's inventions, owner planet-express,
+#                    commits by the crew
+#   garage           ~/garage: four things from Rick's garage, owner
+#                    rick-sanchez, commits by the family
+#   lab              ~/lab: three plain business repositories, owner example-corp
+#
+#   make-lab empty      the remotes only: thirteen bare repositories, each
+#                       with its own history. What the scene `start`
+#                       begins from; it makes planet-express itself
+#   make-lab rest       what `start` leaves out: the workspaces garage and
+#                       lab, groups and nicknames in planet-express,
+#                       planet-express as the default
+#   make-lab ready      empty, the workspace planet-express with its six
+#                       clones, rest. What every other scene begins from
+#   make-lab local      work of your own: an edited and a new file in
+#                       what-if-machine (dirty), a commit in finglonger (ahead)
+#   make-lab upstream   work of others: new commits on the remotes of
+#                       smell-o-scope, dark-matter-engine and parabox
+#
+# Commit dates are counted back from now, so the activity verdicts
+# (active, quiet, stale) are the same in every recording. `local` and
+# `upstream` can run more than once in one world (the film does): `local`
+# then adds nothing, `upstream` pushes the same messages again.
+set -euo pipefail
+SELF="$(readlink -f "$0")"
+MODE="${1:?usage: make-lab empty|rest|ready|local|upstream}"
+export CODE_SYNC_OFFLINE=1
+REMOTES="$HOME/.remotes"
+CREW=("Professor Farnsworth" "Turanga Leela" "Philip Fry" "Bender Rodriguez" "John Zoidberg" "Amy Wong" "Hermes Conrad")
+FAMILY=("Rick Sanchez" "Morty Smith" "Summer Smith")
+# first and last names of well-known scientists, shuffled
+STAFF=("Leonhard Higgs" "Peter Tesla" "Nikola Euler" "Marie Turing" "Ada Lovelace")
+AUTHORS=("${CREW[@]}")
+N=0
+
+# commit_in <dir> <days ago> <message>: everything in the working tree, authors in turn
+commit_in() {
+    local dir="$1" stamp author email
+    stamp="$(date -u -d "now - $2 days - 3 hours" '+%Y-%m-%dT%H:%M:%S+00:00')"
+    author="${AUTHORS[$((N % ${#AUTHORS[@]}))]}"
+    email="$(tr 'A-Z ' 'a-z.' <<<"$author")@example.com"
+    N=$((N + 1))
+    git -C "$dir" add -A
+    GIT_AUTHOR_NAME="$author" GIT_AUTHOR_EMAIL="$email" GIT_AUTHOR_DATE="$stamp" \
+        GIT_COMMITTER_NAME="$author" GIT_COMMITTER_EMAIL="$email" GIT_COMMITTER_DATE="$stamp" \
+        git -C "$dir" commit -q -m "$3"
+}
+
+# remote <owner/name> <file> <days ago of the last commit> <message>...: a bare
+# repository whose history is one commit per message, two days apart, each
+# adding a line to <file>
+remote() {
+    local slug="$1" file="$2" last="$3" work age
+    shift 3
+    work="$(mktemp -d)"
+    git init -q --bare "$REMOTES/$slug.git"
+    git clone -q "https://github.com/$slug.git" "$work" 2>/dev/null
+    printf '# %s\n' "${slug#*/}" > "$work/README.md"
+    age=$((last + 2 * ($# - 1)))
+    for message in "$@"; do
+        mkdir -p "$work/$(dirname "$file")"
+        printf '// %s\n' "$message" >> "$work/$file"
+        commit_in "$work" "$age" "$message"
+        age=$((age - 2))
+    done
+    git -C "$work" push -q -u origin main
+    rm -rf "$work"
+}
+
+# push_to <owner/name> <file> <message>...: new commits on a remote, dated today
+push_to() {
+    local slug="$1" file="$2" work
+    shift 2
+    work="$(mktemp -d)"
+    git clone -q "https://github.com/$slug.git" "$work"
+    for message in "$@"; do
+        printf '// %s\n' "$message" >> "$work/$file"
+        commit_in "$work" 0 "$message"
+    done
+    git -C "$work" push -q
+    rm -rf "$work"
+}
+
+case "$MODE" in
+empty)
+    git config --global user.name "Dev"
+    git config --global user.email "dev@example.com"
+    git config --global init.defaultBranch main
+    git config --global "url.$REMOTES/.insteadOf" "https://github.com/"
+    mkdir -p "$REMOTES"/{planet-express,rick-sanchez,example-corp} "$HOME"/{planet-express,garage,lab}
+    AUTHORS=("${CREW[@]}")
+    remote planet-express/smell-o-scope src/nose.rs 1 \
+        "Start the Smell-O-Scope" "Calibrate on a fresh sock" "Smell objects beyond Neptune" \
+        "Rank odours from rose to garbage ball" "Warn before pointing at Uranus" "Bender: remove the cologne filter"
+    remote planet-express/what-if-machine src/oracle.rs 3 \
+        "Start the What-If Machine" "Answer in under a minute" "What if Bender were 500 feet tall" \
+        "Refuse questions about Zoidberg"
+    remote planet-express/finglonger src/glove.rs 2 \
+        "Start the Finglonger" "Reach buttons across the room" "Longer finger, same glove" \
+        "Poke without getting up" "Fix the knuckle joint"
+    remote planet-express/doomsday-device src/countdown.rs 45 \
+        "Start doomsday device no. 3" "Countdown with a dramatic pause" "Hide the off switch"
+    remote planet-express/dark-matter-engine src/afterburner.rs 9 \
+        "Start the engine" "Move the universe, not the ship" "200% fuel efficiency" \
+        "Leela: stop the rattle at warp speed"
+    remote planet-express/parabox src/box.rs 200 \
+        "Start the Parabox" "Open universe 1"
+    AUTHORS=("${FAMILY[@]}")
+    remote rick-sanchez/portal-gun src/portal.c 4 \
+        "Start the portal gun" "Green portals" "Remember the last dimension" "Refill gauge for portal fluid"
+    remote rick-sanchez/meeseeks-box src/meeseeks.c 30 \
+        "Start the Meeseeks box" "One task per Meeseeks" "Morty: do not ask for golf lessons"
+    remote rick-sanchez/microverse-battery src/battery.c 120 \
+        "Start the battery" "A universe inside to make the power" "Summer: keep it safe"
+    remote rick-sanchez/butter-robot src/purpose.c 400 \
+        "Start the robot" "Pass butter"
+    AUTHORS=("${STAFF[@]}")
+    remote example-corp/api-gateway src/routes.rs 6 \
+        "Start the gateway" "Route /orders to the order service" "Rate limit per API key" \
+        "Return 429 with Retry-After"
+    remote example-corp/billing src/invoice.rs 20 \
+        "Start billing" "Invoice model and totals" "Round tax per line, not per invoice" \
+        "Export invoices as CSV"
+    remote example-corp/web-app src/cart.ts 60 \
+        "Start the shop front" "Cart page" "Checkout form with address lookup"
+    ;;
+rest)
+    hub=https://github.com
+    cd "$HOME/garage"
+    code-sync -Q init >/dev/null
+    code-sync -Q add $hub/rick-sanchez/{portal-gun,meeseeks-box,microverse-battery,butter-robot} --yes >/dev/null
+    cd "$HOME/lab"
+    code-sync -Q init >/dev/null
+    code-sync -Q add $hub/example-corp/{api-gateway,billing,web-app} --yes >/dev/null
+    cd "$HOME/planet-express"
+    # by id: here the name is also a folder (the owner's), and a path wins
+    code-sync -Q workspace default p1 >/dev/null
+    code-sync -Q set smell-o-scope finglonger --group gadgets >/dev/null
+    code-sync -Q set dark-matter-engine doomsday-device --group ship >/dev/null
+    code-sync -Q set smell-o-scope --nickname nose >/dev/null
+    code-sync -Q set doomsday-device --nickname doom >/dev/null
+    ;;
+ready)
+    "$SELF" empty
+    cd "$HOME/planet-express"
+    code-sync -Q init >/dev/null
+    code-sync -Q add https://github.com/planet-express/{smell-o-scope,what-if-machine,finglonger,doomsday-device,dark-matter-engine,parabox} --yes >/dev/null
+    "$SELF" rest
+    ;;
+local)
+    # once per world: a second call finds the work already there
+    here="$HOME/planet-express/planet-express"
+    if [ -z "$(git -C "$here/what-if-machine" status --porcelain)" ]; then
+        printf '// What if Zoidberg were rich\n' >> "$here/what-if-machine/src/oracle.rs"
+        printf 'question,answer\nwhat if,no\n' > "$here/what-if-machine/answers.csv"
+    fi
+    if [ "$(git -C "$here/finglonger" rev-list --count '@{upstream}..HEAD')" = 0 ]; then
+        printf 'finger_length_cm = 300\n' >> "$here/finglonger/glove.toml"
+        N=0
+        commit_in "$here/finglonger" 0 "Good news: an even longer finger"
+    fi
+    ;;
+upstream)
+    N=1
+    push_to planet-express/smell-o-scope src/nose.rs \
+        "Smell-O-Scope: track the garbage ball" "Fry: label the stink dial" "Hermes: file form 27B for new smells"
+    push_to planet-express/dark-matter-engine src/afterburner.rs "Amy: quieter afterburner" "Burn Nibbler's dark matter"
+    push_to planet-express/parabox src/box.rs "Label the boxes A to Z"
+    ;;
+*)
+    echo "make-lab: empty, rest, ready, local or upstream, not '$MODE'" >&2
+    exit 2
+    ;;
+esac

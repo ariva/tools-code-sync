@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# The first, hidden command of every tape, run as root in the container:
+# `enter <world> [scene.tape]`. Empties the `dev` home (so a scene never
+# sees what another one left), builds the world there (`make-lab <world>`),
+# runs the scene's `# setup:` lines in ~/planet-express, then becomes a
+# `dev` shell there, so the prompt and every path on screen say dev, not root.
+# CODE_SYNC_OFFLINE: no request to GitHub's API, whatever a scene types.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+WORLD="${1:?usage: enter <world> [scene.tape]}"
+SCENE="${2:-}"
+SETUP=/tmp/scene-setup.sh
+: > "$SETUP"
+if [ -n "$SCENE" ]; then
+    sed -n 's/^# setup: //p' "$SCENE" > "$SETUP"
+fi
+chmod a+r "$SETUP"
+find /home/dev -mindepth 1 -delete
+exec setpriv --reuid=dev --regid=dev --init-groups env HOME=/home/dev USER=dev \
+    CODE_SYNC_OFFLINE=1 COLORTERM=truecolor PATH="$HERE:$PATH" \
+    bash -c "make-lab '$WORLD' && cd ~/planet-express && bash -e '$SETUP' && clear && exec bash --rcfile '$HERE/bashrc'"

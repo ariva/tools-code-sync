@@ -33,6 +33,20 @@ test-completions:
     docker build -f docker/completions/Dockerfile -t code-sync-completions .
     docker run --rm code-sync-completions
 
+# Recordings for the documentation (Docker + VHS; docker/demo/). The image builds the binaries and a
+# made-up world (three workspaces, thirteen repos, no network: the container runs with --network none);
+# the scenes under docker/demo/scenes/ are what is typed. docs/FEATURES.md names every picture.
+demo_film := "start status sync dashboard dashboard-sync push"
+
+# the feature pictures docs/assets/features/*.png and the film docs/assets/demo.gif, from the same scenes (about 8 minutes, plus the Rust build the first time)
+demo: features
+    docker run --rm --network none --hostname demo-box -v "$PWD/docs/assets:/out" code-sync-demo film {{demo_film}}
+
+# only the pictures; `just features sync dashboard` retakes those scenes (about 25 s each)
+features *scenes:
+    docker build -f docker/demo/Dockerfile -t code-sync-demo --build-arg CODE_SYNC_GIT_HASH=$(git rev-parse --short HEAD) .
+    docker run --rm --network none --hostname demo-box -v "$PWD/docs/assets:/out" code-sync-demo stills {{scenes}}
+
 # print the dashboard, settings and detail popups as text (no terminal needed)
 snapshot:
     cargo test --test render_snapshot -- --nocapture
